@@ -1,15 +1,25 @@
-# =============================================================================
-# cmake/GenerateGawkHeaders.cmake - CMake Build-Time Header & DOS Shim Codegen
-#
-# Replaces scripts/generate_gawk_headers.py with pure CMake functions for:
-#   1. Fetching upstream GNU Awk (with shallow HTTPS fetch and multi-mirror
-#      fallback).
-#   2. Parsing AC_INIT(...) from upstream configure.ac.
-#   3. Generating config.h and pc/ forwarding headers for Windows (MSVC/MinGW)
-#      and 32-bit Protected-Mode DOS (OpenWatcom).
-#   4. Generating DOS compatibility C translation units (gawk_dos_compat.c,
-#      gawk_dos_minrx.c, gawk_dos_io.c).
-# =============================================================================
+#[=======================================================================[.rst:
+GenerateGawkHeaders
+-------------------
+
+Pure CMake build-time header and DOS OS-shim code generation module for
+``gawk-windows`` (Windows MSVC, 32-bit Protected-Mode OpenWatcom DOS, and
+POSIX host builds):
+
+1. ``gawk_ensure_source``: Fetches upstream GNU Awk at a pinned commit using
+   shallow HTTPS fetches with multi-mirror fallback without modifying upstream
+   sources.
+2. ``gawk_parse_ac_init``: Extracts package metadata from ``configure.ac``.
+3. ``gawk_build_config_h``: Synthesizes ``config.h`` for Windows, 32-bit DOS
+   (``TARGET_DOS``), or POSIX hosts (``TARGET_POSIX``).
+4. ``gawk_build_dos_compat_c``: Generates ``gawk_dos_compat.c`` providing DOS
+   OS-specific ``gawkmisc`` routines without reading or mutating any upstream
+   ``.c`` files.
+5. ``gawk_generate_build_files``: Writes ``config.h``, platform forwarding
+   headers, and (on DOS) ``gawk_dos_compat.c`` into ``OUT_DIR``.
+6. ``gawk_check_upstream_immutability``: Verifies ``git -C <dir> status
+   --porcelain`` is completely empty.
+#]=======================================================================]
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     include_guard(GLOBAL)
@@ -180,11 +190,12 @@ endfunction()
 #   BUGREPORT <email>
 #   TARNAME <tarname>
 #   [TARGET_DOS]
+#   [TARGET_POSIX]
 #   OUTPUT_VAR <var>
 # )
 # -----------------------------------------------------------------------------
 function(gawk_build_config_h)
-    set(_options TARGET_DOS)
+    set(_options TARGET_DOS TARGET_POSIX)
     set(_one_value_args PACKAGE_NAME VERSION BUGREPORT TARNAME OUTPUT_VAR)
     set(_multi_value_args "")
     cmake_parse_arguments(ARG "${_options}" "${_one_value_args}" "${_multi_value_args}" ${ARGN})
@@ -193,6 +204,8 @@ function(gawk_build_config_h)
     set(_pkg_url "http://www.gnu.org/software/gawk/")
     if(ARG_TARGET_DOS)
         set(_shlibext "dxe")
+    elseif(ARG_TARGET_POSIX)
+        set(_shlibext "so")
     else()
         set(_shlibext "dll")
     endif()
@@ -295,15 +308,11 @@ function(gawk_build_config_h)
 #define HAVE_GETTIMEOFDAY 1
 #define HAVE_LANGINFO_CODESET 1
 #define GETPGRP_VOID 1
-#define GETGROUPS_T int
 #define RETSIGTYPE void
 #define SIZEOF_UNSIGNED_INT 4
-#define SIZEOF_UNSIGNED_LONG 4
 #define TIME_WITH_SYS_TIME 1
-#define HAVE_POPEN_H 1
-#define strftime rpl_strftime
 
-/* Disable optional POSIX/GNU features not applicable to standalone Windows/DOS */
+/* Disable optional POSIX/GNU features not applicable to standalone builds */
 #undef ENABLE_NLS
 #undef HAVE_LIBINTL_H
 #undef HAVE_LIBREADLINE
@@ -315,6 +324,17 @@ function(gawk_build_config_h)
 
     if(ARG_TARGET_DOS)
         set(_cfg_dos [=[/* 32-bit Protected-Mode DOS (OpenWatcom / DJGPP) Configuration */
+#ifndef AUTO_WIN_MSVC_HAS_AUTOCONF_H
+#define AUTO_WIN_MSVC_HAS_AUTOCONF_H 1
+#endif
+#define GETGROUPS_T int
+#define SIZEOF_UNSIGNED_LONG 4
+#include <time.h>
+#ifdef strftime
+#undef strftime
+#endif
+#define strftime rpl_strftime
+size_t rpl_strftime(char *, size_t, const char *, const struct tm *);
 #ifdef OPENWATCOM_COMPAT_H
 #undef fopen
 #undef freopen
@@ -389,6 +409,8 @@ typedef unsigned int fd_set;
 #define select(nfds, rfds, wfds, efds, tv) (1)
 #endif
 int wait_any(int interesting);
+static __inline int gawk_dos_wait_any_block_signals(int pid) { return wait_any(pid); }
+#define wait_any_block_signals gawk_dos_wait_any_block_signals
 int kill(int pid, int sig);
 int pipe(int fds[2]);
 int fork(void);
@@ -399,8 +421,58 @@ int getpgrp(void);
 #endif /* GAWK_AUTO_WIN_MSVC_CONFIG_H */
 ]=])
         string(APPEND _cfg "${_cfg_dos}")
+    elseif(ARG_TARGET_POSIX)
+        set(_cfg_posix [=[/* POSIX Host (macOS / Linux / BSD) Configuration */
+#define DYNAMIC 1
+#define HAVE_SOCKETS 1
+#define HAVE_SOCKADDR_STORAGE 1
+#define HAVE_GETADDRINFO 1
+#define HAVE_GAI_STRERROR 1
+#define HAVE_USLEEP 1
+#define HAVE_TZNAME 1
+#define HAVE_DECL_TZNAME 1
+#define HAVE_STRFTIME 1
+#define HAVE_TIMEGM 1
+#define HAVE_SYS_WAIT_H 1
+#define HAVE_SYS_SOCKET_H 1
+#define HAVE_SYS_SELECT_H 1
+#define HAVE_SYS_IOCTL_H 1
+#define HAVE_TERMIOS_H 1
+#define HAVE_NETDB_H 1
+#define HAVE_NETINET_IN_H 1
+#define HAVE_ARPA_INET_H 1
+#define HAVE_DLFCN_H 1
+#define HAVE_WAITPID 1
+#define HAVE_SIGPROCMASK 1
+#define HAVE_ST_BLKSIZE 1
+#define HAVE_STRUCT_STAT_ST_BLKSIZE 1
+#define PRINTF_HAS_A_FORMAT 1
+#define PRINTF_HAS_F_FORMAT 1
+#define GETGROUPS_T gid_t
+#ifdef __LP64__
+#define SIZEOF_UNSIGNED_LONG 8
+#else
+#define SIZEOF_UNSIGNED_LONG 4
+#endif
+#undef HAVE_POPEN_H
+
+#include <sys/types.h>
+#include <stdlib.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <wchar.h>
+#include <wctype.h>
+#include "custom.h"
+
+#endif /* GAWK_AUTO_WIN_MSVC_CONFIG_H */
+]=])
+        string(APPEND _cfg "${_cfg_posix}")
     else()
         set(_cfg_win [=[/* Native Windows (MSVC / clang-cl / MinGW) Configuration */
+#define GETGROUPS_T int
+#define SIZEOF_UNSIGNED_LONG 4
+#define HAVE_POPEN_H 1
+#define HAVE_TIMEGM 1
 #define DYNAMIC 1
 #define HAVE_SOCKETS 1
 #define HAVE_SOCKADDR_STORAGE 1
@@ -452,6 +524,11 @@ typedef unsigned int useconds_t;
 #include <fcntl.h>
 #include <process.h>
 #include <time.h>
+#ifdef strftime
+#undef strftime
+#endif
+#define strftime rpl_strftime
+size_t rpl_strftime(char *, size_t, const char *, const struct tm *);
 #ifndef O_NOINHERIT
 #define O_NOINHERIT 0x0080
 #endif
@@ -483,6 +560,14 @@ typedef unsigned int useconds_t;
 #undef _UCRT
 #endif
 #include "mbc32.h"
+static __inline size_t gawk_safe_mbrtoc32(char32_t *pc32, const char *s, size_t n, mbstate_t *ps) {
+    char32_t dummy = 0;
+    return mingw_mbrtoc32(pc32 ? pc32 : &dummy, s, n, ps);
+}
+#undef mbrtoc32
+#define mbrtoc32(pc, s, n, ps) gawk_safe_mbrtoc32((pc), (s), (n), (ps))
+#undef mbrlen
+#define mbrlen(s, n, ps) gawk_safe_mbrtoc32(NULL, (s), (n), (ps))
 #define _UCRT 1
 #include "custom.h"
 #ifndef GAWK_IN_REPLACE_C
@@ -498,15 +583,9 @@ typedef unsigned int useconds_t;
 endfunction()
 
 # -----------------------------------------------------------------------------
-# gawk_build_dos_compat_c(<gawk_source_dir> <output_var>)
+# gawk_build_dos_compat_c(<output_var>)
 # -----------------------------------------------------------------------------
-function(gawk_build_dos_compat_c GAWK_SOURCE_DIR OUTPUT_VAR)
-    set(_popen_c_file "${GAWK_SOURCE_DIR}/pc/popen.c")
-    set(_popen_c_body "")
-    if(EXISTS "${_popen_c_file}")
-        file(READ "${_popen_c_file}" _popen_c_body)
-    endif()
-
+function(gawk_build_dos_compat_c OUTPUT_VAR)
     set(_src_tpl [=[/* Generated gawk_dos_compat.c for 32-bit Protected-Mode DOS (OpenWatcom) */
 #include "awk.h"
 #include <io.h>
@@ -702,15 +781,6 @@ wait_any(int interesting)
 }
 
 int
-wait(int *status)
-{
-    if (status)
-        *status = 0;
-    errno = ECHILD;
-    return -1;
-}
-
-int
 kill(int pid, int sig)
 {
     (void)pid;
@@ -728,68 +798,8 @@ execl(const char *path, const char *arg0, ...)
     return -1;
 }
 ]=])
-    string(CONFIGURE "${_src_tpl}" _src_prefix @ONLY)
-    string(CONCAT _src "${_src_prefix}" "${_popen_c_body}" "${_GAWK_NL}")
+    string(CONFIGURE "${_src_tpl}" _src @ONLY)
     set(${OUTPUT_VAR} "${_src}" PARENT_SCOPE)
-endfunction()
-
-# -----------------------------------------------------------------------------
-# gawk_build_dos_minrx_c(<gawk_source_dir> <output_var>)
-# -----------------------------------------------------------------------------
-function(gawk_build_dos_minrx_c GAWK_SOURCE_DIR OUTPUT_VAR)
-    set(_minrx_src "${GAWK_SOURCE_DIR}/support/minrx.c")
-    set(_content "")
-    if(EXISTS "${_minrx_src}")
-        file(READ "${_minrx_src}" _content)
-    endif()
-
-    string(FIND "${_content}" "LITERAL(Subexp)" _has_literal)
-    string(FIND "${_content}" "awm_make_Subexp(" _has_awm_make)
-    if(NOT _has_literal EQUAL -1 AND _has_awm_make EQUAL -1)
-        set(_qvec_old [=[struct QVecInsert {
-	bool newly;
-	NState *newnsp;
-};]=])
-        set(_qvec_new [=[struct QVecInsert {
-	bool newly;
-	NState *newnsp;
-};
-static __inline QVecInsert awm_make_QVecInsert(bool n, NState *p) { QVecInsert r; r.newly = n; r.newnsp = p; return r; }]=])
-        string(REPLACE "${_qvec_old}" "${_qvec_new}" _content "${_content}")
-
-        string(REPLACE
-            "return LITERAL(QVecInsert) {newly, &q->storage[k]};"
-            "return awm_make_QVecInsert(newly, &q->storage[k]);"
-            _content
-            "${_content}"
-        )
-
-        set(_subexp_old [=[struct Subexp {
-	NodeList nodes;
-	size_t maxstk;
-	bool hasmin;
-};]=])
-        set(_subexp_new [=[struct Subexp {
-	NodeList nodes;
-	size_t maxstk;
-	bool hasmin;
-};
-static __inline Subexp awm_make_Subexp(NodeList n, size_t m, bool h) { Subexp r; r.nodes = n; r.maxstk = m; r.hasmin = h; return r; }
-static __inline Subexp awm_make_Subexp_empty(void) { Subexp r; r.nodes.first = NULL; r.nodes.final = NULL; r.nodes.size = 0; r.maxstk = 0; r.hasmin = false; return r; }]=])
-        string(REPLACE "${_subexp_old}" "${_subexp_new}" _content "${_content}")
-
-        string(REPLACE
-            "LITERAL(Subexp) {{NULL, NULL, 0}, 0, false}"
-            "awm_make_Subexp_empty()"
-            _content
-            "${_content}"
-        )
-        set(_subexp_re "LITERAL${_GAWK_BS}(Subexp${_GAWK_BS})[ ${_GAWK_TAB}]*${_GAWK_BS}{[ ${_GAWK_TAB}]*([^,{}]+)[ ${_GAWK_TAB}]*,[ ${_GAWK_TAB}]*([^,{}]+)[ ${_GAWK_TAB}]*,[ ${_GAWK_TAB}]*([^${_GAWK_TAB} {}]+)[ ${_GAWK_TAB}]*${_GAWK_BS}}")
-        set(_subexp_rep "awm_make_Subexp(${_GAWK_BS}1, ${_GAWK_BS}2, ${_GAWK_BS}3)")
-        string(REGEX REPLACE "${_subexp_re}" "${_subexp_rep}" _content "${_content}")
-    endif()
-
-    set(${OUTPUT_VAR} "${_content}" PARENT_SCOPE)
 endfunction()
 
 # -----------------------------------------------------------------------------
@@ -797,10 +807,11 @@ endfunction()
 #   GAWK_DIR <dir>
 #   OUT_DIR <dir>
 #   [TARGET_DOS]
+#   [TARGET_POSIX]
 # )
 # -----------------------------------------------------------------------------
 function(gawk_generate_build_files)
-    set(_options TARGET_DOS)
+    set(_options TARGET_DOS TARGET_POSIX)
     set(_one_value_args GAWK_DIR OUT_DIR)
     set(_multi_value_args "")
     cmake_parse_arguments(ARG "${_options}" "${_one_value_args}" "${_multi_value_args}" ${ARGN})
@@ -824,9 +835,11 @@ function(gawk_generate_build_files)
     file(READ "${_configure_ac}" _ac_text)
     gawk_parse_ac_init("${_ac_text}" _pkg_name _version _bugreport _tarname)
 
-    set(_dos_flag "")
+    set(_target_flags "")
     if(ARG_TARGET_DOS)
-        set(_dos_flag "TARGET_DOS")
+        list(APPEND _target_flags "TARGET_DOS")
+    elseif(ARG_TARGET_POSIX)
+        list(APPEND _target_flags "TARGET_POSIX")
     endif()
 
     gawk_build_config_h(
@@ -834,20 +847,25 @@ function(gawk_generate_build_files)
         VERSION "${_version}"
         BUGREPORT "${_bugreport}"
         TARNAME "${_tarname}"
-        ${_dos_flag}
+        ${_target_flags}
         OUTPUT_VAR _config_h_text
     )
     file(WRITE "${ARG_OUT_DIR}/config.h" "${_config_h_text}")
 
-    get_filename_component(_pc_dir "${_gawk_abs}/pc" ABSOLUTE)
-    file(TO_CMAKE_PATH "${_pc_dir}" _pc_dir_posix)
-    foreach(_pc_hdr langinfo.h dlfcn.h socket.h in.h popen.h mbc32.h)
-        if(EXISTS "${_pc_dir}/${_pc_hdr}")
-            file(WRITE "${ARG_OUT_DIR}/${_pc_hdr}" "#include ${_GAWK_DQ}${_pc_dir_posix}/${_pc_hdr}${_GAWK_DQ}${_GAWK_NL}")
-        endif()
-    endforeach()
+    if(NOT ARG_TARGET_POSIX)
+        get_filename_component(_pc_dir "${_gawk_abs}/pc" ABSOLUTE)
+        file(TO_CMAKE_PATH "${_pc_dir}" _pc_dir_posix)
+        foreach(_pc_hdr langinfo.h dlfcn.h socket.h in.h popen.h mbc32.h)
+            if(EXISTS "${_pc_dir}/${_pc_hdr}")
+                file(WRITE "${ARG_OUT_DIR}/${_pc_hdr}" "#include ${_GAWK_DQ}${_pc_dir_posix}/${_pc_hdr}${_GAWK_DQ}${_GAWK_NL}")
+            endif()
+        endforeach()
+    endif()
 
-    if(NOT ARG_TARGET_DOS)
+    if(ARG_TARGET_DOS)
+        gawk_build_dos_compat_c(_dos_compat_text)
+        file(WRITE "${ARG_OUT_DIR}/gawk_dos_compat.c" "${_dos_compat_text}")
+    elseif(NOT ARG_TARGET_POSIX)
         set(_unistd_h [=[#ifndef GAWK_GEN_UNISTD_H
 #define GAWK_GEN_UNISTD_H
 #include <io.h>
@@ -894,24 +912,30 @@ function(gawk_generate_build_files)
 #endif
 ]=])
         file(WRITE "${ARG_OUT_DIR}/sys/param.h" "${_sys_param_h}")
-    else()
-        gawk_build_dos_compat_c("${_gawk_abs}" _dos_compat_text)
-        file(WRITE "${ARG_OUT_DIR}/gawk_dos_compat.c" "${_dos_compat_text}")
+    endif()
+endfunction()
 
-        gawk_build_dos_minrx_c("${_gawk_abs}" _dos_minrx_text)
-        file(WRITE "${ARG_OUT_DIR}/gawk_dos_minrx.c" "${_dos_minrx_text}")
-
-        set(_io_src "${_gawk_abs}/io.c")
-        set(_io_body "")
-        if(EXISTS "${_io_src}")
-            file(READ "${_io_src}" _io_body)
-        endif()
-        string(CONCAT _dos_io_text
-            "/* Generated gawk_dos_io.c wrapper for 32-bit DOS */${_GAWK_NL}"
-            "${_io_body}${_GAWK_NL}"
-            "static int wait_any_block_signals(int pid) { return wait_any(pid); }${_GAWK_NL}"
-        )
-        file(WRITE "${ARG_OUT_DIR}/gawk_dos_io.c" "${_dos_io_text}")
+# -----------------------------------------------------------------------------
+# gawk_check_upstream_immutability(<gawk_source_dir>)
+# -----------------------------------------------------------------------------
+function(gawk_check_upstream_immutability GAWK_SOURCE_DIR)
+    get_filename_component(_resolved "${GAWK_SOURCE_DIR}" ABSOLUTE)
+    if(NOT EXISTS "${_resolved}/.git")
+        return()
+    endif()
+    execute_process(
+        COMMAND git -C "${_resolved}" status --porcelain
+        RESULT_VARIABLE _git_rc
+        OUTPUT_VARIABLE _git_out
+        ERROR_VARIABLE _git_err
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_STRIP_TRAILING_WHITESPACE
+    )
+    if(NOT _git_rc EQUAL 0)
+        message(FATAL_ERROR "git status failed in ${_resolved} (${_git_rc}): ${_git_err}")
+    endif()
+    if(NOT "${_git_out}" STREQUAL "")
+        message(FATAL_ERROR "Upstream gawk checkout is modified:${_GAWK_NL}${_git_out}")
     endif()
 endfunction()
 
@@ -922,15 +946,21 @@ endfunction()
 #   GAWK_DIR             - Path to upstream gawk source directory (required).
 #   OUT_DIR              - Output directory for generated headers/sources.
 #   TARGET_DOS           - ON/TRUE/1 to generate for 32-bit DOS.
+#   TARGET_POSIX         - ON/TRUE/1 to generate for POSIX hosts.
 #   FETCH_GAWK           - ON/TRUE/1 to shallow-fetch upstream gawk.
 #   GAWK_REV             - Upstream commit SHA or tag when FETCH_GAWK is set.
 #   GAWK_REPO_URLS       - Optional semicolon-separated list of repo URLs.
 #   GAWK_RETRIES_PER_URL - Optional retry count per URL.
 #   GAWK_RETRY_DELAY_SEC - Optional retry delay in seconds.
+#   CHECK_UPSTREAM_IMMUTABILITY - ON/TRUE/1 to assert clean git status.
 # -----------------------------------------------------------------------------
 if(CMAKE_SCRIPT_MODE_FILE AND CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
     if(NOT DEFINED GAWK_DIR OR "${GAWK_DIR}" STREQUAL "")
         message(FATAL_ERROR "Error: GAWK_DIR is required")
+    endif()
+    if(CHECK_UPSTREAM_IMMUTABILITY)
+        gawk_check_upstream_immutability("${GAWK_DIR}")
+        return()
     endif()
     if((NOT DEFINED OUT_DIR OR "${OUT_DIR}" STREQUAL "") AND NOT FETCH_GAWK)
         message(FATAL_ERROR "Error: OUT_DIR is required unless FETCH_GAWK is specified")
@@ -957,6 +987,8 @@ if(CMAKE_SCRIPT_MODE_FILE AND CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST
         set(_gen_args GAWK_DIR "${GAWK_DIR}" OUT_DIR "${OUT_DIR}")
         if(TARGET_DOS)
             list(APPEND _gen_args TARGET_DOS)
+        elseif(TARGET_POSIX)
+            list(APPEND _gen_args TARGET_POSIX)
         endif()
         gawk_generate_build_files(${_gen_args})
     endif()

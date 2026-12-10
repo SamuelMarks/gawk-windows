@@ -55,8 +55,13 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateGawkHeaders.cmake")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "DOS" OR (CMAKE_C_COMPILER_ID MATCHES "Watcom" AND NOT WIN32))
     set(GAWK_TARGET_DOS TRUE)
+    set(GAWK_TARGET_POSIX FALSE)
+elseif(NOT WIN32)
+    set(GAWK_TARGET_DOS FALSE)
+    set(GAWK_TARGET_POSIX TRUE)
 else()
     set(GAWK_TARGET_DOS FALSE)
+    set(GAWK_TARGET_POSIX FALSE)
 endif()
 
 # -----------------------------------------------------------------------------
@@ -89,7 +94,7 @@ endif()
 FetchContent_Declare(
     auto_win_msvc
     GIT_REPOSITORY             https://github.com/SamuelMarks/auto-win-msvc.git
-    GIT_TAG                    master
+    GIT_TAG                    7c663269c7d511fc4a0f3e33bd6a20d6fde66a55
     GIT_REMOTE_UPDATE_STRATEGY CHECKOUT
 )
 FetchContent_MakeAvailable(auto_win_msvc)
@@ -103,70 +108,6 @@ endif()
 unset(_gawk_had_build_shared_libs)
 set(BUILD_TESTING "${_gawk_saved_build_testing}")
 unset(_gawk_saved_build_testing)
-
-if(GAWK_TARGET_DOS)
-    if(TARGET auto-win-msvc)
-        set_target_properties(auto-win-msvc PROPERTIES EXCLUDE_FROM_ALL TRUE)
-    endif()
-    set(GAWK_DOS_FWD_DIR "${CMAKE_CURRENT_BINARY_DIR}/dos_posix_fwd")
-    file(MAKE_DIRECTORY "${GAWK_DOS_FWD_DIR}/sys" "${GAWK_DOS_FWD_DIR}/bsd")
-    foreach(_hdr IN ITEMS
-        posix-core/include/posix-core.h
-        posix-time/include/posix-time.h
-        posix-libgen/include/posix-libgen.h
-        posix-stat/include/posix-stat.h
-        posix-pthread/include/posix-pthread.h
-        posix-stdint/include/posix-stdint.h
-        posix-inttypes/include/posix-inttypes.h
-        posix-stdbool/include/posix-stdbool.h
-        posix-types/include/posix-types.h
-        linux-getopt/include/linux-getopt.h
-    )
-        configure_file("${auto_win_msvc_SOURCE_DIR}/${_hdr}" "${GAWK_DOS_FWD_DIR}/" COPYONLY)
-    endforeach()
-    configure_file(
-        "${auto_win_msvc_SOURCE_DIR}/bsd-string/include/bsd/string.h"
-        "${GAWK_DOS_FWD_DIR}/bsd/string.h"
-        COPYONLY
-    )
-    file(WRITE "${GAWK_DOS_FWD_DIR}/sys/time.h" [=[#include "posix-time.h"
-]=])
-    file(WRITE "${GAWK_DOS_FWD_DIR}/sys/param.h" [=[#ifndef MAXPATHLEN
-#define MAXPATHLEN 260
-#endif
-]=])
-    file(WRITE "${GAWK_DOS_FWD_DIR}/libgen.h" [=[#include "posix-libgen.h"
-]=])
-
-    add_library(gawk_dos_compat STATIC)
-    target_sources(gawk_dos_compat PRIVATE
-        "${auto_win_msvc_SOURCE_DIR}/posix-core/src/posix-core.c"
-        "${auto_win_msvc_SOURCE_DIR}/posix-time/src/posix-time.c"
-        "${auto_win_msvc_SOURCE_DIR}/posix-libgen/src/posix-libgen.c"
-        "${auto_win_msvc_SOURCE_DIR}/posix-stat/src/posix-stat.c"
-        "${auto_win_msvc_SOURCE_DIR}/posix-stdint/src/posix-stdint.c"
-        "${auto_win_msvc_SOURCE_DIR}/posix-inttypes/src/posix-inttypes.c"
-        "${auto_win_msvc_SOURCE_DIR}/posix-stdbool/src/posix-stdbool.c"
-        "${auto_win_msvc_SOURCE_DIR}/posix-types/src/posix-types.c"
-        "${auto_win_msvc_SOURCE_DIR}/bsd-string/src/bsd_string.c"
-    )
-    target_include_directories(gawk_dos_compat PUBLIC
-        "${GAWK_DOS_FWD_DIR}"
-        "${auto_win_msvc_SOURCE_DIR}/include"
-    )
-    target_compile_definitions(gawk_dos_compat
-        PUBLIC
-            ETIMEDOUT=60
-            EWOULDBLOCK=18
-            _SINGLE_THREAD=1
-            _BOOL_DEFINED=1
-        PRIVATE
-            AUTO_WIN_MSVC_MEGA_LIBRARY=1
-    )
-    if(CMAKE_C_COMPILER_ID MATCHES "Watcom")
-        target_compile_options(gawk_dos_compat PRIVATE -bt=dos -mf -3r -zq -d0)
-    endif()
-endif()
 
 # -----------------------------------------------------------------------------
 # 2. Upstream gawk Source Location Discovery
@@ -188,22 +129,30 @@ endif()
 # 3. Generate Build-Time Headers & DOS Compatibility Shims
 # -----------------------------------------------------------------------------
 set(GAWK_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/gawk_generated")
+set(GAWK_TRANSFORM_DIR "${CMAKE_CURRENT_BINARY_DIR}/src_gen")
 set(_gen_args
     GAWK_DIR "${GAWK_SOURCE_DIR}"
     OUT_DIR "${GAWK_GEN_DIR}"
 )
 if(GAWK_TARGET_DOS)
     list(APPEND _gen_args TARGET_DOS)
+elseif(GAWK_TARGET_POSIX)
+    list(APPEND _gen_args TARGET_POSIX)
 endif()
 gawk_generate_build_files(${_gen_args})
 
 # -----------------------------------------------------------------------------
 # 4. Assemble GNU Awk Targets & Usage Requirements
 # -----------------------------------------------------------------------------
+include("${auto_win_msvc_SOURCE_DIR}/cmake/AutoWinMsvcTransform.cmake")
+
 add_library(gawk_common INTERFACE)
 
 target_include_directories(gawk_common INTERFACE
     "${GAWK_GEN_DIR}"
+    "${GAWK_TRANSFORM_DIR}"
+    "${GAWK_TRANSFORM_DIR}/support"
+    "${GAWK_TRANSFORM_DIR}/missing_d"
     "${GAWK_SOURCE_DIR}"
     "${GAWK_SOURCE_DIR}/support"
     "${GAWK_SOURCE_DIR}/missing_d"
@@ -213,6 +162,16 @@ target_include_directories(gawk_common INTERFACE
 target_compile_definitions(gawk_common INTERFACE
     HAVE_CONFIG_H=1
 )
+
+if(GAWK_TARGET_DOS)
+    target_compile_definitions(gawk_common INTERFACE
+        AUTO_WIN_MSVC_HAS_AUTOCONF_H=1
+        ETIMEDOUT=60
+        EWOULDBLOCK=18
+        _SINGLE_THREAD=1
+        _BOOL_DEFINED=1
+    )
+endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Watcom")
     target_compile_options(gawk_common INTERFACE
@@ -225,7 +184,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Watcom")
         -ze
         -aa
         "-fi=${GAWK_GEN_DIR}/config.h"
-        "-fi=${GAWK_DOS_FWD_DIR}/posix-core.h"
+        "-fi=${auto_win_msvc_SOURCE_DIR}/posix-core/include/posix-core.h"
     )
 else()
     target_compile_features(gawk_common INTERFACE c_std_11)
@@ -242,11 +201,7 @@ else()
     endif()
 endif()
 
-if(GAWK_TARGET_DOS)
-    target_link_libraries(gawk_common INTERFACE gawk_dos_compat)
-else()
-    target_link_libraries(gawk_common INTERFACE auto-win-msvc)
-endif()
+target_link_libraries(gawk_common INTERFACE auto-win-msvc)
 
 set(_gawk_base_sources
     "${GAWK_SOURCE_DIR}/array.c"
@@ -281,21 +236,28 @@ add_executable(gawk)
 target_compile_definitions(gawk PRIVATE GAWK=1)
 target_link_libraries(gawk PRIVATE gawk_common)
 
+set(_gawk_transform_includes
+    "${GAWK_GEN_DIR}"
+    "${GAWK_SOURCE_DIR}"
+    "${GAWK_SOURCE_DIR}/support"
+    "${GAWK_SOURCE_DIR}/missing_d"
+)
+
 if(GAWK_TARGET_DOS)
-    include("${auto_win_msvc_SOURCE_DIR}/cmake/AutoWinMsvcTransform.cmake")
     auto_win_msvc_transform_sources(
         OUTPUT_VAR _gawk_dos_sources
+        OUTPUT_DIR "${GAWK_TRANSFORM_DIR}"
+        SOURCE_ROOT "${GAWK_SOURCE_DIR}"
+        TRANSFORM_HEADERS
         SOURCES
             ${_gawk_base_sources}
+            "${GAWK_SOURCE_DIR}/support/minrx.c"
+            "${GAWK_SOURCE_DIR}/io.c"
             "${GAWK_SOURCE_DIR}/replace.c"
-            "${GAWK_GEN_DIR}/gawk_dos_minrx.c"
-            "${GAWK_GEN_DIR}/gawk_dos_io.c"
+            "${GAWK_SOURCE_DIR}/pc/popen.c"
             "${GAWK_GEN_DIR}/gawk_dos_compat.c"
         INCLUDE_DIRS
-            "${GAWK_GEN_DIR}"
-            "${GAWK_SOURCE_DIR}"
-            "${GAWK_SOURCE_DIR}/support"
-            "${GAWK_SOURCE_DIR}/missing_d"
+            ${_gawk_transform_includes}
     )
     target_sources(gawk PRIVATE ${_gawk_dos_sources})
     if(CMAKE_C_COMPILER_ID MATCHES "Watcom")
@@ -305,24 +267,56 @@ if(GAWK_TARGET_DOS)
         )
     endif()
 else()
+    auto_win_msvc_transform_sources(
+        OUTPUT_VAR _gawk_main_sources
+        OUTPUT_DIR "${GAWK_TRANSFORM_DIR}"
+        SOURCE_ROOT "${GAWK_SOURCE_DIR}"
+        TRANSFORM_HEADERS
+        SOURCES
+            ${_gawk_base_sources}
+            "${GAWK_SOURCE_DIR}/support/minrx.c"
+            "${GAWK_SOURCE_DIR}/io.c"
+            "${GAWK_SOURCE_DIR}/gawkmisc.c"
+        INCLUDE_DIRS
+            ${_gawk_transform_includes}
+    )
+
+    auto_win_msvc_transform_sources(
+        OUTPUT_VAR _gawk_replace_sources
+        OUTPUT_DIR "${GAWK_TRANSFORM_DIR}"
+        SOURCE_ROOT "${GAWK_SOURCE_DIR}"
+        SOURCES
+            "${GAWK_SOURCE_DIR}/replace.c"
+        INCLUDE_DIRS
+            ${_gawk_transform_includes}
+    )
     add_library(gawk_replace OBJECT)
-    target_sources(gawk_replace PRIVATE "${GAWK_SOURCE_DIR}/replace.c")
+    target_sources(gawk_replace PRIVATE ${_gawk_replace_sources})
     target_compile_definitions(gawk_replace PRIVATE GAWK=1 GAWK_IN_REPLACE_C=1)
     target_link_libraries(gawk_replace PRIVATE gawk_common)
 
-    add_library(gawk_popen OBJECT)
-    target_sources(gawk_popen PRIVATE "${GAWK_SOURCE_DIR}/pc/popen.c")
-    target_compile_definitions(gawk_popen PRIVATE GAWK=1 popen=_popen pclose=_pclose)
-    target_link_libraries(gawk_popen PRIVATE gawk_common)
-
     target_sources(gawk PRIVATE
-        ${_gawk_base_sources}
-        "${GAWK_SOURCE_DIR}/support/minrx.c"
-        "${GAWK_SOURCE_DIR}/io.c"
-        "${GAWK_SOURCE_DIR}/gawkmisc.c"
+        ${_gawk_main_sources}
         $<TARGET_OBJECTS:gawk_replace>
-        $<TARGET_OBJECTS:gawk_popen>
     )
+
+    if(WIN32)
+        auto_win_msvc_transform_sources(
+            OUTPUT_VAR _gawk_popen_sources
+            OUTPUT_DIR "${GAWK_TRANSFORM_DIR}"
+            SOURCE_ROOT "${GAWK_SOURCE_DIR}"
+            SOURCES
+                "${GAWK_SOURCE_DIR}/pc/popen.c"
+            INCLUDE_DIRS
+                ${_gawk_transform_includes}
+        )
+        add_library(gawk_popen OBJECT)
+        target_sources(gawk_popen PRIVATE ${_gawk_popen_sources})
+        target_compile_definitions(gawk_popen PRIVATE GAWK=1 popen=_popen pclose=_pclose)
+        target_link_libraries(gawk_popen PRIVATE gawk_common)
+        target_sources(gawk PRIVATE $<TARGET_OBJECTS:gawk_popen>)
+    endif()
+
     if(MSVC)
         target_link_options(gawk PRIVATE
             /ALTERNATENAME:popen=_popen
@@ -336,6 +330,14 @@ else()
             user32
             advapi32
         )
+    else()
+        find_library(_gawk_libm m)
+        if(_gawk_libm)
+            target_link_libraries(gawk PRIVATE "${_gawk_libm}")
+        endif()
+        if(CMAKE_DL_LIBS)
+            target_link_libraries(gawk PRIVATE ${CMAKE_DL_LIBS})
+        endif()
     endif()
 endif()
 
@@ -343,8 +345,15 @@ option(GAWK_BUILD_EXTENSIONS "Build GNU Awk dynamic extensions (.dll)" OFF)
 if(GAWK_BUILD_EXTENSIONS AND NOT GAWK_TARGET_DOS)
     foreach(_ext IN ITEMS ordchr readfile revoutput revtwoway rwarray intdiv time fnmatch inplace)
         if(EXISTS "${GAWK_SOURCE_DIR}/extension/${_ext}.c")
+            auto_win_msvc_transform_sources(
+                OUTPUT_VAR _gawk_ext_${_ext}_srcs
+                OUTPUT_DIR "${GAWK_TRANSFORM_DIR}"
+                SOURCE_ROOT "${GAWK_SOURCE_DIR}"
+                SOURCES "${GAWK_SOURCE_DIR}/extension/${_ext}.c"
+                INCLUDE_DIRS ${_gawk_transform_includes}
+            )
             add_library(gawk_ext_${_ext} SHARED)
-            target_sources(gawk_ext_${_ext} PRIVATE "${GAWK_SOURCE_DIR}/extension/${_ext}.c")
+            target_sources(gawk_ext_${_ext} PRIVATE ${_gawk_ext_${_ext}_srcs})
             set_target_properties(gawk_ext_${_ext} PROPERTIES
                 OUTPUT_NAME "${_ext}"
                 PREFIX ""
@@ -392,6 +401,13 @@ include(CPack)
 # 6. CTest Functional Verification Suite
 # -----------------------------------------------------------------------------
 if(BUILD_TESTING)
+    add_test(
+        NAME test_upstream_immutability
+        COMMAND "${CMAKE_COMMAND}"
+            "-DGAWK_DIR=${GAWK_SOURCE_DIR}"
+            -DCHECK_UPSTREAM_IMMUTABILITY=ON
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateGawkHeaders.cmake"
+    )
     if(GAWK_TARGET_DOS)
         add_test(
             NAME gawk_dos_suite
@@ -400,9 +416,22 @@ if(BUILD_TESTING)
     else()
         add_test(NAME gawk_version COMMAND gawk --version)
         add_test(NAME gawk_begin_print COMMAND gawk [=[BEGIN { print "hello gawk" }]=])
+        add_test(NAME gawk_begin_end COMMAND gawk [=[BEGIN { s = 21; exit 0 } END { if (s * 2 != 42) exit 1 }]=])
         add_test(NAME gawk_math_arith COMMAND gawk [=[BEGIN { printf "%.2f\n", (10 + 20) / 4 }]=])
         add_test(NAME gawk_regex_match COMMAND gawk [=[BEGIN { if ("abc123xyz" ~ /[0-9]+/) exit 0; else exit 1 }]=])
+        add_test(
+            NAME gawk_minrx_ere
+            COMMAND gawk [=[BEGIN { s = "item-4209"; if (s !~ /^[[:alpha:]]+-[0-9]{2,4}$/) exit 1; if (match(s, /([[:alpha:]]+)-([0-9]{2,4})/, m) == 0 || m[1] != "item" || m[2] != "4209") exit 1 }]=]
+        )
         add_test(NAME gawk_field_split COMMAND gawk [=[BEGIN { n = split("a:b:c", arr, ":"); if (n == 3 && arr[2] == "b") print "ok"; else exit 1 }]=])
         add_test(NAME gawk_assoc_array COMMAND gawk [=[BEGIN { a["x"] = 42; a["y"] = 58; if (a["x"] + a["y"] == 100) exit 0; else exit 1 }]=])
+        add_test(
+            NAME gawk_file_redirection
+            COMMAND gawk [=[BEGIN { f = "gawk_redir_test.tmp"; print "alpha 123" > f; close(f); rc = (getline line < f); close(f); if (rc != 1 || line != "alpha 123") exit 1 }]=]
+        )
+        add_test(
+            NAME gawk_pipe_getline
+            COMMAND gawk [=[BEGIN { cmd = "echo pipe_ok"; rc = (cmd | getline out); close(cmd); if (rc != 1 || out !~ /pipe_ok/) exit 1 }]=]
+        )
     endif()
 endif()

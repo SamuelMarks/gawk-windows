@@ -111,17 +111,114 @@ def test_cmake_generate_windows_and_dos(tmp_path: Path) -> None:
     dos_compat = (out_dos / "gawk_dos_compat.c").read_text(encoding="utf-8")
     assert "gawk_name(const char *filespec)" in dos_compat
     assert "nl_langinfo(int item)" in dos_compat
-    assert "/* popen body */" in dos_compat
+    assert "/* popen body */" not in dos_compat
 
-    dos_minrx = (out_dos / "gawk_dos_minrx.c").read_text(encoding="utf-8")
-    assert "awm_make_QVecInsert(newly, &q->storage[k])" in dos_minrx
-    assert "awm_make_Subexp_empty()" in dos_minrx
-    assert "awm_make_Subexp(lh.nodes, lh.maxstk, lh.hasmin)" in dos_minrx
-    assert "LITERAL(Subexp)" not in dos_minrx
+    assert not (out_dos / "gawk_dos_minrx.c").exists()
+    assert not (out_dos / "gawk_dos_io.c").exists()
+    assert "wait_any_block_signals" in dos_cfg
+    for generated_file in out_dos.rglob("*"):
+        assert generated_file.is_dir() or "/* io body */" not in generated_file.read_text(
+            encoding="utf-8"
+        )
 
-    dos_io = (out_dos / "gawk_dos_io.c").read_text(encoding="utf-8")
-    assert "/* io body */" in dos_io
-    assert "wait_any_block_signals" in dos_io
+    # 3. POSIX host generation
+    out_posix = tmp_path / "out_posix"
+    res_posix = run_cmake_generator(
+        f"-DGAWK_DIR={gawk_dir}",
+        f"-DOUT_DIR={out_posix}",
+        "-DTARGET_POSIX=ON",
+    )
+    assert res_posix.returncode == 0, res_posix.stderr
+    posix_cfg = (out_posix / "config.h").read_text(encoding="utf-8")
+    assert "#define HAVE_SYS_WAIT_H 1" in posix_cfg
+    assert "#undef HAVE_POPEN_H" in posix_cfg
+    assert not (out_posix / "unistd.h").exists()
+    assert not (out_posix / "gawk_dos_compat.c").exists()
+
+
+def test_minrx_cdd_c_transform_watcom_lowering(tmp_path: Path) -> None:
+    """Verify ``cdd-c-transform`` lowers ``LITERAL(QVecInsert)`` and ``LITERAL(Subexp)`` to C89.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+    """
+    minrx_candidates = (
+        REPO_ROOT / "gawk" / "support" / "minrx.c",
+        REPO_ROOT.parent / "gawk" / "support" / "minrx.c",
+    )
+    minrx_src = [cand for cand in minrx_candidates if cand.is_file()][0]
+    gawk_root = minrx_src.parent.parent
+
+    cdd_candidates = (
+        REPO_ROOT / "nonexistent_cdd_c_transform",
+        REPO_ROOT.parent / "cdd-openapi-test-harness" / "cdd-c" / "build_clang" / "cdd-c-transform",
+        REPO_ROOT.parent / "cdd-openapi-test-harness" / "cdd-c" / "build_gcc" / "cdd-c-transform",
+        REPO_ROOT.parent / "cdd-openapi-test-harness" / "cdd-c" / "build" / "cdd-c-transform",
+        REPO_ROOT.parent
+        / "auto-win-msvc"
+        / "build_msvc_wine_static"
+        / "_awm_host_cdd_c"
+        / "build"
+        / "cdd-c-transform",
+    )
+    cdd_bin = [cand for cand in cdd_candidates if cand.is_file()][0]
+
+    out_minrx = tmp_path / "minrx_watcom.c"
+    proc = subprocess.run(
+        [
+            str(cdd_bin),
+            "--target-msvc=watcom",
+            "--with-auto-win-msvc",
+            "-I",
+            str(gawk_root),
+            "-I",
+            str(gawk_root / "support"),
+            str(minrx_src),
+            "-o",
+            str(out_minrx),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lowered = out_minrx.read_text(encoding="utf-8")
+    assert "LITERAL(QVecInsert)" not in lowered
+    assert "LITERAL(Subexp)" not in lowered
+    assert re.search(r"\(\s*QVecInsert\s*\)\s*\{", lowered) is None
+    assert re.search(r"\(\s*Subexp\s*\)\s*\{", lowered) is None
+
+
+def test_upstream_immutability_check(tmp_path: Path) -> None:
+    """Verify ``CHECK_UPSTREAM_IMMUTABILITY`` passes on clean repos and fails on dirty repos.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+    """
+    non_git = tmp_path / "non_git_gawk"
+    non_git.mkdir()
+    res_non_git = run_cmake_generator(
+        f"-DGAWK_DIR={non_git}",
+        "-DCHECK_UPSTREAM_IMMUTABILITY=ON",
+    )
+    assert res_non_git.returncode == 0, res_non_git.stderr
+
+    git_dir = tmp_path / "git_gawk"
+    git_dir.mkdir()
+    subprocess.run(["git", "init", str(git_dir)], check=True, capture_output=True)
+    res_clean = run_cmake_generator(
+        f"-DGAWK_DIR={git_dir}",
+        "-DCHECK_UPSTREAM_IMMUTABILITY=ON",
+    )
+    assert res_clean.returncode == 0, res_clean.stderr
+
+    (git_dir / "dirty.c").write_text("int dirty = 1;\n", encoding="utf-8")
+    res_dirty = run_cmake_generator(
+        f"-DGAWK_DIR={git_dir}",
+        "-DCHECK_UPSTREAM_IMMUTABILITY=ON",
+    )
+    assert res_dirty.returncode != 0
+    assert "Upstream gawk checkout is modified" in res_dirty.stderr
 
 
 def test_cmake_fallback_ac_init_and_error_paths(tmp_path: Path) -> None:

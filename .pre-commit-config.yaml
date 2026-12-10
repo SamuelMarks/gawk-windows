@@ -34,6 +34,18 @@ repos:
         entry: "Direct .c/.h files are forbidden in gawk-windows; use ../auto-win-msvc or build-time generation."
         files: '(?i)\.(c|h|h\.in)$'
 
+      - id: forbid-patch-and-diff-files
+        name: Forbid .patch and .diff files in gawk-windows
+        language: fail
+        entry: "Patch and diff files (.patch/.diff) are forbidden; use cdd-c-transform via AutoWinMsvcTransform.cmake."
+        files: '(?i)\.(patch|diff)$'
+
+      - id: forbid-legacy-patch-mechanisms
+        name: Forbid legacy CMake C-source mutators and PATCH_COMMAND
+        language: pygrep
+        entry: '\b(gawk_build_dos_minrx_c|PATCH_COMMAND)\b'
+        exclude: '^\.pre-commit-config\.yaml$'
+
       - id: ruff-check
         name: Ruff Linter (D, DOC, ANN, B, E, F, I, UP, W)
         entry: ruff check scripts tests

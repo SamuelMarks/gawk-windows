@@ -8,8 +8,11 @@ _CPack_Packages/
 *.msi
 *.zip
 *.exe
+.vagrant
 .vagrant/
 .watcom/
+/TODO_PLAN.md
+gawk_redir_test.tmp
 
 # Forbidden C Sources and Headers in gawk-windows
 # (All C polyfills belong in ../auto-win-msvc; build-time generated files belong in build*/)
