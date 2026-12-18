@@ -86,11 +86,7 @@ def test_cmake_generate_windows_and_dos(tmp_path: Path) -> None:
     assert "#define DYNAMIC 1" in win_cfg
     assert "#define __MINGW32__ 1" in win_cfg
     assert "#define _UCRT 1" in win_cfg
-    assert (out_win / "langinfo.h").is_file()
-    assert (out_win / "unistd.h").is_file()
-    assert (out_win / "strings.h").is_file()
-    assert (out_win / "sys" / "time.h").is_file()
-    assert (out_win / "sys" / "param.h").is_file()
+    assert [p.name for p in out_win.rglob("*")] == ["config.h"]
 
     # 2. 32-bit DOS generation
     out_dos = tmp_path / "out_dos"
@@ -103,23 +99,14 @@ def test_cmake_generate_windows_and_dos(tmp_path: Path) -> None:
     dos_cfg = (out_dos / "config.h").read_text(encoding="utf-8")
     assert "#ifdef OPENWATCOM_COMPAT_H" in dos_cfg
     assert "#undef remove" in dos_cfg
-    assert "#define PIPES_SIMULATED 1" in dos_cfg
+    assert "#undef PIPES_SIMULATED" in dos_cfg
+    assert "#undef HAVE_POPEN_H" in dos_cfg
+    assert "#undef HAVE_LANGINFO_CODESET" in dos_cfg
+    assert "#define HAVE_SYS_WAIT_H 1" in dos_cfg
     assert "#undef DYNAMIC" in dos_cfg
     assert "#undef HAVE_SOCKETS" in dos_cfg
     assert "#include <stdbool.h>" in dos_cfg
-
-    dos_compat = (out_dos / "gawk_dos_compat.c").read_text(encoding="utf-8")
-    assert "gawk_name(const char *filespec)" in dos_compat
-    assert "nl_langinfo(int item)" in dos_compat
-    assert "/* popen body */" not in dos_compat
-
-    assert not (out_dos / "gawk_dos_minrx.c").exists()
-    assert not (out_dos / "gawk_dos_io.c").exists()
-    assert "wait_any_block_signals" in dos_cfg
-    for generated_file in out_dos.rglob("*"):
-        assert generated_file.is_dir() or "/* io body */" not in generated_file.read_text(
-            encoding="utf-8"
-        )
+    assert [p.name for p in out_dos.rglob("*")] == ["config.h"]
 
     # 3. POSIX host generation
     out_posix = tmp_path / "out_posix"
@@ -132,61 +119,223 @@ def test_cmake_generate_windows_and_dos(tmp_path: Path) -> None:
     posix_cfg = (out_posix / "config.h").read_text(encoding="utf-8")
     assert "#define HAVE_SYS_WAIT_H 1" in posix_cfg
     assert "#undef HAVE_POPEN_H" in posix_cfg
-    assert not (out_posix / "unistd.h").exists()
-    assert not (out_posix / "gawk_dos_compat.c").exists()
+    assert [p.name for p in out_posix.rglob("*")] == ["config.h"]
 
 
-def test_minrx_cdd_c_transform_watcom_lowering(tmp_path: Path) -> None:
-    """Verify ``cdd-c-transform`` lowers ``LITERAL(QVecInsert)`` and ``LITERAL(Subexp)`` to C89.
+def write_minrx_fixture(gawk_root: Path) -> Path:
+    """Create a self-contained ``support/minrx.c`` fixture exercising C99 compound literals.
 
     Args:
-        tmp_path: Pytest temporary directory fixture.
+        gawk_root: Temporary directory root representing an upstream ``gawk`` tree.
+
+    Returns:
+        Path to the generated ``support/minrx.c`` source file.
     """
-    minrx_candidates = (
-        REPO_ROOT / "gawk" / "support" / "minrx.c",
-        REPO_ROOT.parent / "gawk" / "support" / "minrx.c",
+    nl = chr(10)
+    tab = chr(9)
+    support_dir = gawk_root / "support"
+    support_dir.mkdir(parents=True, exist_ok=True)
+    (support_dir / "minrx.h").write_text(
+        nl.join(
+            [
+                "#ifndef GAWK_TEST_MINRX_H",
+                "#define GAWK_TEST_MINRX_H",
+                "#include <stdbool.h>",
+                "#include <stddef.h>",
+                "#endif",
+                "",
+            ]
+        ),
+        encoding="utf-8",
     )
-    minrx_src = [cand for cand in minrx_candidates if cand.is_file()][0]
-    gawk_root = minrx_src.parent.parent
-
-    cdd_candidates = (
-        REPO_ROOT / "nonexistent_cdd_c_transform",
-        REPO_ROOT.parent / "cdd-openapi-test-harness" / "cdd-c" / "build_clang" / "cdd-c-transform",
-        REPO_ROOT.parent / "cdd-openapi-test-harness" / "cdd-c" / "build_gcc" / "cdd-c-transform",
-        REPO_ROOT.parent / "cdd-openapi-test-harness" / "cdd-c" / "build" / "cdd-c-transform",
-        REPO_ROOT.parent
-        / "auto-win-msvc"
-        / "build_msvc_wine_static"
-        / "_awm_host_cdd_c"
-        / "build"
-        / "cdd-c-transform",
+    minrx_path = support_dir / "minrx.c"
+    minrx_path.write_text(
+        nl.join(
+            [
+                '#include "minrx.h"',
+                "#ifdef __cplusplus",
+                "#define LITERAL(TYPE)",
+                "#else",
+                "#define LITERAL(TYPE) (TYPE)",
+                "#endif",
+                "typedef size_t NInt;",
+                "typedef struct NState { int id; } NState;",
+                "typedef struct QVec { NState storage[4]; } QVec;",
+                "typedef struct ListNode { struct ListNode *next; NInt nstk; } ListNode;",
+                "typedef struct NodeList { ListNode *first; ListNode *last; NInt size; } NodeList;",
+                "typedef struct Compile { int flags; } Compile;",
+                "typedef struct QVecInsert QVecInsert;",
+                "struct QVecInsert {",
+                f"{tab}bool newly;",
+                f"{tab}NState *newnsp;",
+                "};",
+                "static QVecInsert qvec_insert(QVec *q, size_t k) {",
+                f"{tab}bool newly = (k == 0);",
+                f"{tab}return LITERAL(QVecInsert) {{newly, &q->storage[k]}};",
+                "}",
+                "typedef struct Subexp Subexp;",
+                "struct Subexp {",
+                f"{tab}NodeList nodes;",
+                f"{tab}NInt maxstk;",
+                f"{tab}bool hasmin;",
+                "};",
+                "static Subexp mkrep(Compile *c, Subexp lh, bool opt, bool inf, NInt nstk) {",
+                f"{tab}(void)c;",
+                f"{tab}(void)opt;",
+                f"{tab}(void)inf;",
+                f"{tab}for (ListNode *l = lh.nodes.first; l != (ListNode *) NULL; l = l->next)",
+                f"{tab}{tab}l->nstk += nstk;",
+                f"{tab}return LITERAL(Subexp) {{lh.nodes, lh.maxstk + 2, lh.hasmin}};",
+                "}",
+                "static Subexp mkrep_braces(Compile *c, Subexp lh, NInt m, NInt n, NInt nstk) {",
+                f"{tab}if (n == 0)",
+                f"{tab}{tab}return LITERAL(Subexp) {{{{NULL, NULL, 0}}, 0, false}};",
+                f"{tab}if (m == 0)",
+                (
+                    f"{tab}{tab}return mkrep("
+                    "c, LITERAL(Subexp) {lh.nodes, lh.maxstk, lh.hasmin}, true, false, nstk);"
+                ),
+                f"{tab}return LITERAL(Subexp) {{lh.nodes, lh.maxstk, lh.hasmin }};",
+                "}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
     )
-    cdd_bin = [cand for cand in cdd_candidates if cand.is_file()][0]
+    return minrx_path
 
-    out_minrx = tmp_path / "minrx_watcom.c"
+
+def run_watcom_lowering(
+    awm_transform_cmake: Path,
+    gawk_root: Path,
+    minrx_src: Path,
+    out_dir: Path,
+) -> str:
+    """Lower ``minrx_src`` for OpenWatcom DOS via ``AutoWinMsvcTransform.cmake``.
+
+    Args:
+        awm_transform_cmake: Path to ``auto-win-msvc/cmake/AutoWinMsvcTransform.cmake``.
+        gawk_root: Root directory containing ``support/minrx.c``.
+        minrx_src: Path to the input ``minrx.c`` file.
+        out_dir: Output directory where lowered sources are written.
+
+    Returns:
+        Contents of the lowered ``support/minrx.c`` file.
+    """
+    nl = chr(10)
+    cache_root = out_dir.parent / "_watcom_lowering_cmake"
+    proj_dir = cache_root / "proj"
+    bld_dir = cache_root / "build"
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    (proj_dir / "CMakeLists.txt").write_text(
+        nl.join(
+            [
+                "cmake_minimum_required(VERSION 3.24)",
+                "project(gawk_test_watcom_lowering LANGUAGES NONE)",
+                'set(CMAKE_SYSTEM_NAME "DOS")',
+                (
+                    "if(NOT DEFINED CDD_C_TRANSFORM_EXECUTABLE"
+                    ' OR NOT EXISTS "${CDD_C_TRANSFORM_EXECUTABLE}")'
+                ),
+                "    foreach(_rel",
+                '        "build/_awm_host_cdd_c/build/Release/cdd-c-transform.exe"',
+                '        "build/_awm_host_cdd_c/build/cdd-c-transform.exe"',
+                '        "build/_awm_host_cdd_c/build/cdd-c-transform"',
+                '        "build_host/_awm_host_cdd_c/build/cdd-c-transform"',
+                '        "build_msvc_wine/_awm_host_cdd_c/build/cdd-c-transform"',
+                '        "build_dos_watcom/_awm_host_cdd_c/build/cdd-c-transform"',
+                '        "../cdd-c/build/Release/cdd-c-transform.exe"',
+                '        "../cdd-c/build/cdd-c-transform.exe"',
+                '        "../cdd-c/build/cdd-c-transform"',
+                "    )",
+                '        get_filename_component(_cand "${GAWK_REPO_ROOT}/${_rel}" ABSOLUTE)',
+                '        if(EXISTS "${_cand}" AND NOT IS_DIRECTORY "${_cand}")',
+                "            execute_process(",
+                '                COMMAND "${_cand}" --help',
+                "                RESULT_VARIABLE _cand_rc",
+                "                OUTPUT_QUIET",
+                "                ERROR_QUIET",
+                "            )",
+                "            if(_cand_rc EQUAL 0)",
+                (
+                    '                set(CDD_C_TRANSFORM_EXECUTABLE "${_cand}"'
+                    ' CACHE FILEPATH "Host cdd-c-transform" FORCE)'
+                ),
+                "                break()",
+                "            endif()",
+                "        endif()",
+                "    endforeach()",
+                "endif()",
+                'include("${AWM_TRANSFORM_CMAKE}")',
+                "auto_win_msvc_transform_sources(",
+                "    OUTPUT_VAR _lowered_sources",
+                '    OUTPUT_DIR "${LOWER_OUT_DIR}"',
+                '    SOURCE_ROOT "${LOWER_SOURCE_ROOT}"',
+                '    SOURCES "${LOWER_MINRX_SRC}"',
+                '    INCLUDE_DIRS "${LOWER_SOURCE_ROOT}" "${LOWER_SOURCE_ROOT}/support"',
+                ")",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
     proc = subprocess.run(
         [
-            str(cdd_bin),
-            "--target-msvc=watcom",
-            "--with-auto-win-msvc",
-            "-I",
-            str(gawk_root),
-            "-I",
-            str(gawk_root / "support"),
-            str(minrx_src),
-            "-o",
-            str(out_minrx),
+            "cmake",
+            "-S",
+            str(proj_dir),
+            "-B",
+            str(bld_dir),
+            f"-DGAWK_REPO_ROOT={REPO_ROOT.as_posix()}",
+            f"-DAWM_TRANSFORM_CMAKE={awm_transform_cmake.as_posix()}",
+            f"-DLOWER_OUT_DIR={out_dir.as_posix()}",
+            f"-DLOWER_SOURCE_ROOT={gawk_root.as_posix()}",
+            f"-DLOWER_MINRX_SRC={minrx_src.as_posix()}",
         ],
         capture_output=True,
         text=True,
         check=False,
     )
-    assert proc.returncode == 0, proc.stderr
-    lowered = out_minrx.read_text(encoding="utf-8")
-    assert "LITERAL(QVecInsert)" not in lowered
-    assert "LITERAL(Subexp)" not in lowered
-    assert re.search(r"\(\s*QVecInsert\s*\)\s*\{", lowered) is None
-    assert re.search(r"\(\s*Subexp\s*\)\s*\{", lowered) is None
+    assert proc.returncode == 0, f"{proc.stdout}{nl}{proc.stderr}"
+    return (out_dir / "support" / "minrx.c").read_text(encoding="utf-8")
+
+
+def test_minrx_cdd_c_transform_watcom_lowering(tmp_path: Path) -> None:
+    """Verify ``AutoWinMsvcTransform.cmake`` lowers ``LITERAL(QVecInsert)`` and ``LITERAL(Subexp)``.
+
+    Args:
+        tmp_path: Pytest temporary directory fixture.
+    """
+    awm_candidates = (
+        tmp_path / "nonexistent_AutoWinMsvcTransform.cmake",
+        REPO_ROOT / "auto-win-msvc" / "cmake" / "AutoWinMsvcTransform.cmake",
+        REPO_ROOT.parent / "auto-win-msvc" / "cmake" / "AutoWinMsvcTransform.cmake",
+    )
+    awm_transform_cmake = [cand for cand in awm_candidates if cand.is_file()][0]
+
+    fixture_root = tmp_path / "gawk_fixture"
+    fallback_minrx = write_minrx_fixture(fixture_root)
+
+    minrx_candidates = (
+        tmp_path / "nonexistent_minrx.c",
+        REPO_ROOT / "gawk" / "support" / "minrx.c",
+        REPO_ROOT / "build" / "_deps" / "gawk_upstream-src" / "support" / "minrx.c",
+        REPO_ROOT.parent / "gawk" / "support" / "minrx.c",
+        fallback_minrx,
+    )
+    minrx_src = [cand for cand in minrx_candidates if cand.is_file()][0]
+
+    for idx, src in enumerate((fallback_minrx, minrx_src)):
+        lowered = run_watcom_lowering(
+            awm_transform_cmake=awm_transform_cmake,
+            gawk_root=src.parent.parent,
+            minrx_src=src,
+            out_dir=tmp_path / f"lowered_{idx}",
+        )
+        assert "LITERAL(QVecInsert)" not in lowered
+        assert "LITERAL(Subexp)" not in lowered
+        assert re.search(r"\(\s*QVecInsert\s*\)\s*\{", lowered) is None
+        assert re.search(r"\(\s*Subexp\s*\)\s*\{", lowered) is None
 
 
 def test_upstream_immutability_check(tmp_path: Path) -> None:
@@ -314,3 +463,33 @@ def test_cmakelists_uses_target_scoped_commands() -> None:
     assert "CMAKE_C_STANDARD" not in vagrantfile
     assert "${PROJECT_VERSION}" in cpack_cfg
     assert "${PROJECT_VERSION}" in cpack_src_cfg
+    assert re.search(r"GIT_TAG\s+master\b", cmake_lists) is not None
+
+    ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "$PSNativeCommandUseErrorActionPreference = $true" in ci_yml
+
+
+def test_no_patch_files_or_cmake_string_replace() -> None:
+    """Verify zero patch files, PATCH_COMMAND, or CMake string REPLACE/CONFIGURE calls exist."""
+    assert list(REPO_ROOT.glob("*.patch")) == []
+    assert list(REPO_ROOT.glob("*.diff")) == []
+    assert list((REPO_ROOT / "cmake").rglob("*.patch")) == []
+    assert list((REPO_ROOT / "cmake").rglob("*.diff")) == []
+
+    forbidden_cmake_mutations = (
+        r"\bPATCH_COMMAND\b",
+        r"git[ \t]+apply\b",
+        r"string[ \t]*\([ \t]*(REGEX[ \t]+)?(REPLACE|CONFIGURE)\b",
+        r"file[ \t]*\([ \t]*(WRITE|APPEND)[^)]*\.c\b",
+    )
+    for cmake_file in (
+        REPO_ROOT / "CMakeLists.txt",
+        REPO_ROOT / "CPackConfig.cmake",
+        REPO_ROOT / "CPackSourceConfig.cmake",
+        CMAKE_SCRIPT,
+    ):
+        text = cmake_file.read_text(encoding="utf-8")
+        for pattern in forbidden_cmake_mutations:
+            assert re.search(pattern, text) is None, (
+                f"Forbidden patch/string mutation {pattern} in {cmake_file.name}"
+            )

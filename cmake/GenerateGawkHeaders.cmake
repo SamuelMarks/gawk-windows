@@ -2,9 +2,9 @@
 GenerateGawkHeaders
 -------------------
 
-Pure CMake build-time header and DOS OS-shim code generation module for
-``gawk-windows`` (Windows MSVC, 32-bit Protected-Mode OpenWatcom DOS, and
-POSIX host builds):
+Pure CMake build-time ``config.h`` generation and upstream source verification
+module for ``gawk-windows`` (Windows MSVC, 32-bit Protected-Mode OpenWatcom
+DOS, and POSIX host builds):
 
 1. ``gawk_ensure_source``: Fetches upstream GNU Awk at a pinned commit using
    shallow HTTPS fetches with multi-mirror fallback without modifying upstream
@@ -12,12 +12,10 @@ POSIX host builds):
 2. ``gawk_parse_ac_init``: Extracts package metadata from ``configure.ac``.
 3. ``gawk_build_config_h``: Synthesizes ``config.h`` for Windows, 32-bit DOS
    (``TARGET_DOS``), or POSIX hosts (``TARGET_POSIX``).
-4. ``gawk_build_dos_compat_c``: Generates ``gawk_dos_compat.c`` providing DOS
-   OS-specific ``gawkmisc`` routines without reading or mutating any upstream
-   ``.c`` files.
-5. ``gawk_generate_build_files``: Writes ``config.h``, platform forwarding
-   headers, and (on DOS) ``gawk_dos_compat.c`` into ``OUT_DIR``.
-6. ``gawk_check_upstream_immutability``: Verifies ``git -C <dir> status
+4. ``gawk_generate_build_files``: Writes ``config.h`` into ``OUT_DIR``. All C
+   source lowering and POSIX/BSD header polyfills are delegated to
+   ``auto-win-msvc`` and ``cdd-c``.
+5. ``gawk_check_upstream_immutability``: Verifies ``git -C <dir> status
    --porcelain`` is completely empty.
 #]=======================================================================]
 
@@ -210,30 +208,30 @@ function(gawk_build_config_h)
         set(_shlibext "dll")
     endif()
 
-    set(_cfg_common [=[/* Generated config.h for GNU Awk via gawk-windows & auto-win-msvc */
-#ifndef GAWK_AUTO_WIN_MSVC_CONFIG_H
-#define GAWK_AUTO_WIN_MSVC_CONFIG_H
-
-#define PACKAGE "@ARG_TARNAME@"
-#define PACKAGE_NAME "@ARG_PACKAGE_NAME@"
-#define PACKAGE_TARNAME "@ARG_TARNAME@"
-#define PACKAGE_VERSION "@ARG_VERSION@"
-#define VERSION "@ARG_VERSION@"
-#define PACKAGE_STRING "@_pkg_string@"
-#define PACKAGE_BUGREPORT "@ARG_BUGREPORT@"
-#define PACKAGE_URL "@_pkg_url@"
-
-#ifndef DEFPATH
-#define DEFPATH "."
-#endif
-#ifndef DEFLIBPATH
-#define DEFLIBPATH "."
-#endif
-#ifndef SHLIBEXT
-#define SHLIBEXT "@_shlibext@"
-#endif
-
-#define _GNU_SOURCE 1
+    set(_cfg
+        "/* Generated config.h for GNU Awk via gawk-windows & auto-win-msvc */\n"
+        "#ifndef GAWK_AUTO_WIN_MSVC_CONFIG_H\n"
+        "#define GAWK_AUTO_WIN_MSVC_CONFIG_H\n\n"
+        "#define PACKAGE \"${ARG_TARNAME}\"\n"
+        "#define PACKAGE_NAME \"${ARG_PACKAGE_NAME}\"\n"
+        "#define PACKAGE_TARNAME \"${ARG_TARNAME}\"\n"
+        "#define PACKAGE_VERSION \"${ARG_VERSION}\"\n"
+        "#define VERSION \"${ARG_VERSION}\"\n"
+        "#define PACKAGE_STRING \"${_pkg_string}\"\n"
+        "#define PACKAGE_BUGREPORT \"${ARG_BUGREPORT}\"\n"
+        "#define PACKAGE_URL \"${_pkg_url}\"\n\n"
+        "#ifndef DEFPATH\n"
+        "#define DEFPATH \".\"\n"
+        "#endif\n"
+        "#ifndef DEFLIBPATH\n"
+        "#define DEFLIBPATH \".\"\n"
+        "#endif\n"
+        "#ifndef SHLIBEXT\n"
+        "#define SHLIBEXT \"${_shlibext}\"\n"
+        "#endif\n\n"
+    )
+    string(JOIN "" _cfg ${_cfg})
+    set(_cfg_common [=[#define _GNU_SOURCE 1
 #define _CRT_SECURE_NO_WARNINGS 1
 #define _CRT_NONSTDC_NO_DEPRECATE 1
 #define _WINSOCK_DEPRECATED_NO_WARNINGS 1
@@ -320,7 +318,7 @@ function(gawk_build_config_h)
 #undef USE_PERSISTENT_MALLOC
 
 ]=])
-    string(CONFIGURE "${_cfg_common}" _cfg @ONLY)
+    string(APPEND _cfg "${_cfg_common}")
 
     if(ARG_TARGET_DOS)
         set(_cfg_dos [=[/* 32-bit Protected-Mode DOS (OpenWatcom / DJGPP) Configuration */
@@ -349,8 +347,10 @@ size_t rpl_strftime(char *, size_t, const char *, const struct tm *);
 #undef HAVE_USLEEP
 #undef HAVE_TZNAME
 #undef HAVE_DECL_TZNAME
-#define PIPES_SIMULATED 1
-#define HAVE_POPEN_H 1
+#undef HAVE_LANGINFO_CODESET
+#undef HAVE_POPEN_H
+#undef PIPES_SIMULATED
+#define HAVE_SYS_WAIT_H 1
 
 #ifndef __STDC__
 #define __STDC__ 1
@@ -377,6 +377,7 @@ size_t rpl_strftime(char *, size_t, const char *, const struct tm *);
 #ifndef SIGKILL
 #define SIGKILL 9
 #endif
+#include <sys/wait.h>
 #ifndef WIFEXITED
 #define WIFEXITED(w) (((w) & 0xff) == 0)
 #endif
@@ -408,16 +409,8 @@ typedef unsigned int fd_set;
 #define FD_ISSET(fd, set) ((*(set) & (1U << ((fd) & 31))) != 0)
 #define select(nfds, rfds, wfds, efds, tv) (1)
 #endif
-int wait_any(int interesting);
-static __inline int gawk_dos_wait_any_block_signals(int pid) { return wait_any(pid); }
-#define wait_any_block_signals gawk_dos_wait_any_block_signals
-int kill(int pid, int sig);
-int pipe(int fds[2]);
-int fork(void);
-int wait(int *status);
 #include "custom.h"
 
-int getpgrp(void);
 #endif /* GAWK_AUTO_WIN_MSVC_CONFIG_H */
 ]=])
         string(APPEND _cfg "${_cfg_dos}")
@@ -442,6 +435,9 @@ int getpgrp(void);
 #define HAVE_NETINET_IN_H 1
 #define HAVE_ARPA_INET_H 1
 #define HAVE_DLFCN_H 1
+#define HAVE_FNMATCH_H 1
+#define HAVE_FNMATCH 1
+#define HAVE_MKSTEMP 1
 #define HAVE_WAITPID 1
 #define HAVE_SIGPROCMASK 1
 #define HAVE_ST_BLKSIZE 1
@@ -583,226 +579,6 @@ static __inline size_t gawk_safe_mbrtoc32(char32_t *pc32, const char *s, size_t 
 endfunction()
 
 # -----------------------------------------------------------------------------
-# gawk_build_dos_compat_c(<output_var>)
-# -----------------------------------------------------------------------------
-function(gawk_build_dos_compat_c OUTPUT_VAR)
-    set(_src_tpl [=[/* Generated gawk_dos_compat.c for 32-bit Protected-Mode DOS (OpenWatcom) */
-#include "awk.h"
-#include <io.h>
-#include <dos.h>
-#include <direct.h>
-#include <process.h>
-
-const char quote = '@_GAWK_BS@'';
-const char envsep = ';';
-const char *defpath = DEFPATH;
-const char *deflibpath = DEFLIBPATH;
-
-#ifndef INVALID_HANDLE
-#define INVALID_HANDLE (-1)
-#endif
-
-const char *
-gawk_name(const char *filespec)
-{
-    char *p = (char *)filespec;
-    char *q;
-    if ((q = strrchr(p, '@_GAWK_BS@@_GAWK_BS@')) != NULL)
-        p = q + 1;
-    if ((q = strrchr(p, '/')) != NULL && (p == NULL || q > p))
-        p = q + 1;
-    if ((q = strchr(p, '.')) != NULL)
-        *q = '@_GAWK_BS@0';
-    return strlwr(p);
-}
-
-void
-os_arg_fixup(int *argcp, char ***argvp)
-{
-    (void)argcp;
-    (void)argvp;
-}
-
-int
-os_devopen(const char *name, int flag)
-{
-    if (strcmp(name, "/dev/null") == 0)
-        return open("NUL", flag);
-    return INVALID_HANDLE;
-}
-
-size_t
-optimal_bufsize(int fd, struct stat *stb)
-{
-    memset(stb, '@_GAWK_BS@0', sizeof(struct stat));
-    if (fstat(fd, stb) == -1)
-        fatal("can't stat fd %d (%s)", fd, strerror(errno));
-    if (S_ISREG(stb->st_mode) && stb->st_size > 0 && stb->st_size < BUFSIZ)
-        return (size_t)stb->st_size;
-    return BUFSIZ;
-}
-
-int
-ispath(const char *file)
-{
-    for (; *file; file++) {
-        if (*file == '/' || *file == '@_GAWK_BS@@_GAWK_BS@' || *file == ':')
-            return 1;
-    }
-    return 0;
-}
-
-int
-isdirpunct(int c)
-{
-    return (c == ':' || c == '@_GAWK_BS@@_GAWK_BS@' || c == '/');
-}
-
-void
-os_close_on_exec(int fd, const char *name, const char *what, const char *dir)
-{
-    (void)fd;
-    (void)name;
-    (void)what;
-    (void)dir;
-}
-
-int
-os_isdir(int fd)
-{
-    struct stat sbuf;
-    return (fstat(fd, &sbuf) == 0 && S_ISDIR(sbuf.st_mode));
-}
-
-int
-os_isreadable(const awk_input_buf_t *iobuf, bool *isdir)
-{
-    *isdir = false;
-    if (iobuf->fd == INVALID_HANDLE)
-        return false;
-    switch (iobuf->sbuf.st_mode & S_IFMT) {
-    case S_IFREG:
-    case S_IFCHR:
-        return true;
-    case S_IFDIR:
-        *isdir = true;
-        return false;
-    default:
-        return false;
-    }
-}
-
-int
-os_is_setuid(void)
-{
-    return 0;
-}
-
-static int orig_tty_mode = -1;
-
-int
-os_setbinmode(int fd, int mode)
-{
-    int prev_mode = setmode(fd, mode);
-    if (orig_tty_mode == -1 && fd >= 0 && fd <= 2)
-        orig_tty_mode = prev_mode;
-    return prev_mode;
-}
-
-void
-os_restore_mode(int fd)
-{
-    if (orig_tty_mode != -1)
-        setmode(fd, orig_tty_mode);
-}
-
-int
-os_isatty(int fd)
-{
-    return isatty(fd);
-}
-
-int
-files_are_same(char *path, SRCFILE *src)
-{
-    struct stat st;
-    if (stat(path, &st) == 0) {
-        return (st.st_dev == src->sbuf.st_dev
-                && st.st_ino == src->sbuf.st_ino
-                && st.st_mtime == src->mtime);
-    }
-    return 0;
-}
-
-void
-init_sockets(void)
-{
-}
-
-void
-os_maybe_set_errno(void)
-{
-}
-
-void
-os_disable_aslr(const char *persist_file, char **argv)
-{
-    (void)persist_file;
-    (void)argv;
-}
-
-char *
-nl_langinfo(int item)
-{
-    (void)item;
-    return "ASCII";
-}
-
-char *
-strsignal(int signo)
-{
-    switch (signo) {
-    case SIGINT: return "SIGINT";
-    case SIGILL: return "SIGILL";
-    case SIGFPE: return "SIGFPE";
-    case SIGSEGV: return "SIGSEGV";
-    case SIGTERM: return "SIGTERM";
-    case SIGABRT: return "SIGABRT";
-    default: return "Unknown signal";
-    }
-}
-
-int
-wait_any(int interesting)
-{
-    (void)interesting;
-    errno = ECHILD;
-    return -1;
-}
-
-int
-kill(int pid, int sig)
-{
-    (void)pid;
-    (void)sig;
-    errno = ENOSYS;
-    return -1;
-}
-
-int
-execl(const char *path, const char *arg0, ...)
-{
-    (void)path;
-    (void)arg0;
-    errno = ENOSYS;
-    return -1;
-}
-]=])
-    string(CONFIGURE "${_src_tpl}" _src @ONLY)
-    set(${OUTPUT_VAR} "${_src}" PARENT_SCOPE)
-endfunction()
-
-# -----------------------------------------------------------------------------
 # gawk_generate_build_files(
 #   GAWK_DIR <dir>
 #   OUT_DIR <dir>
@@ -830,7 +606,6 @@ function(gawk_generate_build_files)
     endif()
 
     file(MAKE_DIRECTORY "${ARG_OUT_DIR}")
-    file(MAKE_DIRECTORY "${ARG_OUT_DIR}/sys")
 
     file(READ "${_configure_ac}" _ac_text)
     gawk_parse_ac_init("${_ac_text}" _pkg_name _version _bugreport _tarname)
@@ -851,68 +626,6 @@ function(gawk_generate_build_files)
         OUTPUT_VAR _config_h_text
     )
     file(WRITE "${ARG_OUT_DIR}/config.h" "${_config_h_text}")
-
-    if(NOT ARG_TARGET_POSIX)
-        get_filename_component(_pc_dir "${_gawk_abs}/pc" ABSOLUTE)
-        file(TO_CMAKE_PATH "${_pc_dir}" _pc_dir_posix)
-        foreach(_pc_hdr langinfo.h dlfcn.h socket.h in.h popen.h mbc32.h)
-            if(EXISTS "${_pc_dir}/${_pc_hdr}")
-                file(WRITE "${ARG_OUT_DIR}/${_pc_hdr}" "#include ${_GAWK_DQ}${_pc_dir_posix}/${_pc_hdr}${_GAWK_DQ}${_GAWK_NL}")
-            endif()
-        endforeach()
-    endif()
-
-    if(ARG_TARGET_DOS)
-        gawk_build_dos_compat_c(_dos_compat_text)
-        file(WRITE "${ARG_OUT_DIR}/gawk_dos_compat.c" "${_dos_compat_text}")
-    elseif(NOT ARG_TARGET_POSIX)
-        set(_unistd_h [=[#ifndef GAWK_GEN_UNISTD_H
-#define GAWK_GEN_UNISTD_H
-#include <io.h>
-#include <direct.h>
-#include <process.h>
-#include "posix-core.h"
-#ifndef P_WAIT
-#define P_WAIT _P_WAIT
-#endif
-#ifndef P_NOWAIT
-#define P_NOWAIT _P_NOWAIT
-#endif
-#endif
-]=])
-        file(WRITE "${ARG_OUT_DIR}/unistd.h" "${_unistd_h}")
-
-        set(_strings_h [=[#ifndef GAWK_GEN_STRINGS_H
-#define GAWK_GEN_STRINGS_H
-#include <string.h>
-#ifndef strcasecmp
-#define strcasecmp _stricmp
-#endif
-#ifndef strncasecmp
-#define strncasecmp _strnicmp
-#endif
-#endif
-]=])
-        file(WRITE "${ARG_OUT_DIR}/strings.h" "${_strings_h}")
-
-        set(_sys_time_h [=[#ifndef GAWK_GEN_SYS_TIME_H
-#define GAWK_GEN_SYS_TIME_H
-#include "posix-time.h"
-#endif
-]=])
-        file(WRITE "${ARG_OUT_DIR}/sys/time.h" "${_sys_time_h}")
-
-        set(_sys_param_h [=[#ifndef GAWK_GEN_SYS_PARAM_H
-#define GAWK_GEN_SYS_PARAM_H
-#include <stdlib.h>
-#include <limits.h>
-#ifndef MAXPATHLEN
-#define MAXPATHLEN 260
-#endif
-#endif
-]=])
-        file(WRITE "${ARG_OUT_DIR}/sys/param.h" "${_sys_param_h}")
-    endif()
 endfunction()
 
 # -----------------------------------------------------------------------------

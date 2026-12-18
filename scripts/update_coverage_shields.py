@@ -107,6 +107,8 @@ def compute_doc_coverage(repo_root: Path) -> float:
         check=False,
     )
     combined = f"{result.stdout}{nl}{result.stderr}"
+    if result.returncode != 0:
+        raise RuntimeError(f"interrogate failed (exit {result.returncode}): {combined.strip()}")
     match = DOC_RESULT_RE.search(combined)
     if match is None:
         raise RuntimeError(f"Unable to parse interrogate output: {combined.strip()}")
@@ -159,6 +161,8 @@ def compute_test_coverage(repo_root: Path) -> float:
         check=False,
     )
     combined = f"{pytest_res.stdout}{nl}{pytest_res.stderr}"
+    if pytest_res.returncode != 0:
+        raise RuntimeError(f"pytest failed (exit {pytest_res.returncode}): {combined.strip()}")
     match = COV_TOTAL_RE.search(combined)
     if match is None:
         raise RuntimeError(f"Unable to parse coverage output: {combined.strip()}")

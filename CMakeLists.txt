@@ -1,9 +1,8 @@
 # =============================================================================
 # CMakeLists.txt - GNU Awk Native Windows (MSVC) & OpenWatcom 32-bit DOS Build
 #
-# Orchestrates locating or fetching upstream gawk (5.4.60), build-time header
-# and DOS compatibility shim generation (config.h, forwarding headers,
-# gawk_dos_compat.c), C99-to-C89 AST source transformation via auto-win-msvc,
+# Orchestrates locating or fetching upstream gawk (5.4.60), build-time
+# config.h generation, C99-to-C89 CST source transformation via auto-win-msvc,
 # POSIX/BSD/Linux polyfill linking, CPack installer packaging (ZIP, NSIS, WiX),
 # and CTest functional verification.
 #
@@ -42,11 +41,7 @@ include(CTest)
 if(CMAKE_SYSTEM_NAME STREQUAL "DOS" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "I86")
     message(STATUS "Skipping 32-bit Protected-Mode gawk build on 16-bit Real Mode DOS (I86)")
     if(BUILD_TESTING)
-        set(_i86_stub "${CMAKE_CURRENT_BINARY_DIR}/gawk_i86_skip.c")
-        file(WRITE "${_i86_stub}" "int main(void) { return 0; }\n")
-        add_executable(gawk_i86_skip)
-        target_sources(gawk_i86_skip PRIVATE "${_i86_stub}")
-        add_test(NAME gawk_i86_skip COMMAND gawk_i86_skip)
+        add_test(NAME gawk_i86_skip COMMAND "${CMAKE_COMMAND}" -E true)
     endif()
     return()
 endif()
@@ -94,7 +89,7 @@ endif()
 FetchContent_Declare(
     auto_win_msvc
     GIT_REPOSITORY             https://github.com/SamuelMarks/auto-win-msvc.git
-    GIT_TAG                    7c663269c7d511fc4a0f3e33bd6a20d6fde66a55
+    GIT_TAG                    master
     GIT_REMOTE_UPDATE_STRATEGY CHECKOUT
 )
 FetchContent_MakeAvailable(auto_win_msvc)
@@ -126,7 +121,7 @@ if(NOT DEFINED GAWK_SOURCE_DIR OR NOT EXISTS "${GAWK_SOURCE_DIR}/awk.h")
 endif()
 
 # -----------------------------------------------------------------------------
-# 3. Generate Build-Time Headers & DOS Compatibility Shims
+# 3. Generate Build-Time config.h
 # -----------------------------------------------------------------------------
 set(GAWK_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/gawk_generated")
 set(GAWK_TRANSFORM_DIR "${CMAKE_CURRENT_BINARY_DIR}/src_gen")
@@ -153,9 +148,13 @@ target_include_directories(gawk_common INTERFACE
     "${GAWK_TRANSFORM_DIR}"
     "${GAWK_TRANSFORM_DIR}/support"
     "${GAWK_TRANSFORM_DIR}/missing_d"
+    "${GAWK_TRANSFORM_DIR}/posix"
+    $<$<BOOL:${WIN32}>:${GAWK_TRANSFORM_DIR}/pc>
     "${GAWK_SOURCE_DIR}"
     "${GAWK_SOURCE_DIR}/support"
     "${GAWK_SOURCE_DIR}/missing_d"
+    "${GAWK_SOURCE_DIR}/posix"
+    $<$<BOOL:${WIN32}>:${GAWK_SOURCE_DIR}/pc>
     "${auto_win_msvc_SOURCE_DIR}/include"
 )
 
@@ -241,7 +240,11 @@ set(_gawk_transform_includes
     "${GAWK_SOURCE_DIR}"
     "${GAWK_SOURCE_DIR}/support"
     "${GAWK_SOURCE_DIR}/missing_d"
+    "${GAWK_SOURCE_DIR}/posix"
 )
+if(WIN32)
+    list(APPEND _gawk_transform_includes "${GAWK_SOURCE_DIR}/pc")
+endif()
 
 if(GAWK_TARGET_DOS)
     auto_win_msvc_transform_sources(
@@ -253,9 +256,8 @@ if(GAWK_TARGET_DOS)
             ${_gawk_base_sources}
             "${GAWK_SOURCE_DIR}/support/minrx.c"
             "${GAWK_SOURCE_DIR}/io.c"
+            "${GAWK_SOURCE_DIR}/gawkmisc.c"
             "${GAWK_SOURCE_DIR}/replace.c"
-            "${GAWK_SOURCE_DIR}/pc/popen.c"
-            "${GAWK_GEN_DIR}/gawk_dos_compat.c"
         INCLUDE_DIRS
             ${_gawk_transform_includes}
     )
@@ -360,10 +362,14 @@ if(GAWK_BUILD_EXTENSIONS AND NOT GAWK_TARGET_DOS)
             )
             target_compile_definitions(gawk_ext_${_ext} PRIVATE
                 HAVE_STRPTIME=1
-                S_IREAD=0x0100
-                S_IWRITE=0x0080
-                mkstemp=gawk_ext_mkstemp
             )
+            if(WIN32)
+                target_compile_definitions(gawk_ext_${_ext} PRIVATE
+                    S_IREAD=0x0100
+                    S_IWRITE=0x0080
+                    mkstemp=gawk_ext_mkstemp
+                )
+            endif()
             if(MSVC)
                 target_link_options(gawk_ext_${_ext} PRIVATE
                     /EXPORT:dl_load

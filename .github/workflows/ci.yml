@@ -111,13 +111,21 @@ jobs:
       - name: Run Python Static Analysis and Unit Tests on Windows
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           ruff check scripts tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ruff format --check scripts tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           interrogate --fail-under=100 -vv scripts tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           mypy --strict scripts tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pytest --no-cov
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:SKIP = "pytest-coverage,test-coverage-shield"
           pre-commit run --all-files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install NSIS
         shell: pwsh
@@ -380,13 +388,13 @@ jobs:
             ca-certificates
 
       - name: Cache OpenWatcom v2 Toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/watcom-cache
           key: c-ci-openwatcom-v2-${{ runner.os }}-${{ runner.arch }}
 
       - name: Cache Bento DOS Base Images & Compiled Stages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/bento/builds
           key: c-ci-bento-dos-v2-${{ env.BENTO_HEAD_SHA }}-${{ matrix.os_target }}

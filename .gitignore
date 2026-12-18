@@ -3,6 +3,7 @@ auto-win-msvc/
 gawk/
 
 # Build and Output Directories
+build*
 build*/
 _CPack_Packages/
 *.msi
@@ -11,7 +12,7 @@ _CPack_Packages/
 .vagrant
 .vagrant/
 .watcom/
-/TODO_PLAN.md
+/*TODO_PLAN.md
 gawk_redir_test.tmp
 
 # Forbidden C Sources and Headers in gawk-windows

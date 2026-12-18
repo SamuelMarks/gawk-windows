@@ -13,12 +13,12 @@ This repository provides **native Windows builds** (compiled with Microsoft Visu
 ## Features & Architecture
 
 - **Zero Upstream Source Modifications**: All upstream `.c` and `.h` files in `../gawk` remain 100% untouched.
-- **No Checked-in `.c` or `.h` Files**: Enforced via the `forbid-c-headers-and-sources` pre-commit hook. All POSIX/BSD/Linux polyfills come from `auto-win-msvc`, and build-time headers (`config.h`, forwarding headers, and DOS wrappers) are deterministically generated into the CMake build directory by `cmake/GenerateGawkHeaders.cmake`.
+- **No Checked-in `.c` or `.h` Files**: Enforced via the `forbid-c-headers-and-sources`, `forbid-patch-and-diff-files`, and `forbid-cmake-string-replace` pre-commit hooks. All C99/GNU-to-C89/MSVC/Watcom source transformations are performed via `cdd-c-transform` (`AutoWinMsvcTransform.cmake`), all POSIX/BSD/Linux polyfills come from `auto-win-msvc`, and `config.h` is deterministically generated into the CMake build directory by `cmake/GenerateGawkHeaders.cmake`.
 - **Native Windows (MSVC `cl.exe`)**:
-  - Activates upstream `gawk` Win32 support (`pc/gawkmisc.pc`, `pc/mbc32.c`, `pc/popen.c`, `pc/dlfcn.h`, `pc/socket.h`) and links against `auto-win-msvc`, `ws2_32.lib`, `kernel32.lib`, `user32.lib`, and `advapi32.lib`.
+  - Activates upstream `gawk` Win32 support (`pc/gawkmisc.pc`, `pc/mbc32.c`, `pc/popen.c`, `pc/dlfcn.h`, `pc/socket.h`) via `gawkmisc.c` and links against `auto-win-msvc`, `ws2_32.lib`, `kernel32.lib`, `user32.lib`, and `advapi32.lib`.
   - Optional dynamic extensions (`-DGAWK_BUILD_EXTENSIONS=ON`: `ordchr.dll`, `readfile.dll`, `revoutput.dll`, `revtwoway.dll`, `rwarray.dll`, `intdiv.dll`, `time.dll`, `fnmatch.dll`, `inplace.dll`).
 - **32-bit Protected-Mode DOS (OpenWatcom v2 `wcl386`)**:
-  - Compiles `gawk.exe` as a 32-bit Linear Executable (`LE`) with `DOS32A.EXE` / `DOS4GW.EXE` DOS extender support, `PIPES_SIMULATED=1` (`pc/popen.c`), and C99-to-C89 source transformation via `AutoWinMsvcTransform.cmake`.
+  - Compiles `gawk.exe` as a 32-bit Linear Executable (`LE`) with `DOS32A.EXE` / `DOS4GW.EXE` DOS extender support, `auto-win-msvc` POSIX polyfills, and CST source transformation via `AutoWinMsvcTransform.cmake`.
   - Verified inside **MS-DOS 1.25**, **MS-DOS 2.0**, and **MS-DOS 4.0** QEMU Vagrant boxes (`vagrant/dos/Vagrantfile`).
 
 ---

@@ -43,8 +43,15 @@ repos:
       - id: forbid-legacy-patch-mechanisms
         name: Forbid legacy CMake C-source mutators and PATCH_COMMAND
         language: pygrep
-        entry: '\b(gawk_build_dos_minrx_c|PATCH_COMMAND)\b'
-        exclude: '^\.pre-commit-config\.yaml$'
+        entry: '\b(gawk_build_dos_minrx_c|gawk_build_dos_compat_c|PATCH_COMMAND)\b|git[ \t]+apply\b'
+        files: '(^CMakeLists\.txt$|\.cmake$|\.ya?ml$|\.py$|\.sh$|\.ps1$|\.cmd$|\.bat$)'
+        exclude: '^(\.pre-commit-config\.yaml|tests/.*)$'
+
+      - id: forbid-cmake-string-replace
+        name: Forbid CMake string REPLACE/CONFIGURE and C-source file(WRITE)
+        language: pygrep
+        entry: '(string[ \t]*\([ \t]*(REGEX[ \t]+)?(REPLACE|CONFIGURE)\b|file[ \t]*\([ \t]*(WRITE|APPEND)[^)]*\.c\b)'
+        files: '(^CMakeLists\.txt$|\.cmake$)'
 
       - id: ruff-check
         name: Ruff Linter (D, DOC, ANN, B, E, F, I, UP, W)
@@ -79,7 +86,7 @@ repos:
         entry: pytest --cov=scripts --cov=tests --cov-branch --cov-fail-under=100
         language: system
         pass_filenames: false
-        types: [python]
+        always_run: true
 
       - id: doc-coverage-shield
         name: Add/update '% doc coverage' shield in README.md
@@ -97,12 +104,14 @@ repos:
 
       - id: build-msdos
         name: Build (MS-DOS OpenWatcom, opt-in via msdos_testing)
-        entry: python -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_matrix.py').read())" build msdos
-        language: python
+        entry: python3 -c "import os, subprocess, sys, urllib.request; p = os.path.join('..', 'c-ci', 'precommit_matrix.py'); code = open(p, 'rb').read() if os.path.isfile(p) else urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_matrix.py').read(); exec(code)" build msdos
+        language: system
         pass_filenames: false
+        always_run: true
 
       - id: test-msdos
         name: Test (MS-DOS OpenWatcom + QEMU, opt-in via msdos_testing)
-        entry: python -c "import os, urllib.request; os.environ.setdefault('MSDOS_ARCHS', 'I386'); exec(urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_matrix.py').read())" test msdos
-        language: python
+        entry: python3 -c "import os, subprocess, sys, urllib.request; os.makedirs('.vagrant/c-ci-tmp', exist_ok=True); os.environ['TMPDIR'] = os.path.abspath('.vagrant/c-ci-tmp'); os.environ.setdefault('MSDOS_ARCHS', 'I386'); os.environ.setdefault('DOS_BUILD_TYPE', 'Release'); os.environ.setdefault('DOS_WORK_DIR', os.path.abspath('.vagrant/c-ci-dos')); p = os.path.join('..', 'c-ci', 'precommit_matrix.py'); code = open(p, 'rb').read() if os.path.isfile(p) else urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_matrix.py').read(); exec(code)" test msdos
+        language: system
         pass_filenames: false
+        always_run: true

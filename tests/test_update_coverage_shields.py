@@ -136,7 +136,27 @@ def test_compute_doc_and_test_coverage(
     monkeypatch.setattr(subprocess, "run", fake_interrogate_ok)
     assert compute_doc_coverage(tmp_path) == 100.0
 
-    # Doc coverage parse error
+    # Doc coverage subprocess non-zero exit error
+    def fake_interrogate_nonzero(
+        *_args: object, **_kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        """Return a simulated failing interrogate CompletedProcess.
+
+        Returns:
+            Simulated CompletedProcess with non-zero exit status.
+        """
+        return subprocess.CompletedProcess(
+            args=["interrogate"],
+            returncode=1,
+            stdout="interrogate error",
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_interrogate_nonzero)
+    with pytest.raises(RuntimeError, match="interrogate failed"):
+        compute_doc_coverage(tmp_path)
+
+    # Doc coverage parse error when exit code is 0
     def fake_interrogate_bad(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         """Return a simulated malformed interrogate CompletedProcess.
 
@@ -145,7 +165,7 @@ def test_compute_doc_and_test_coverage(
         """
         return subprocess.CompletedProcess(
             args=["interrogate"],
-            returncode=1,
+            returncode=0,
             stdout="unexpected output",
             stderr="",
         )
@@ -228,17 +248,32 @@ def test_compute_doc_and_test_coverage(
     monkeypatch.setattr(subprocess, "run", fake_cov_fail_then_pytest)
     assert compute_test_coverage(tmp_path) == 100.0
 
-    # Test coverage when .coverage does not exist and pytest output cannot be parsed
+    # Test coverage when .coverage does not exist and pytest exits non-zero
     cov_file.unlink()
 
+    def fake_pytest_nonzero(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Simulate failing pytest subprocess execution.
+
+        Returns:
+            Simulated CompletedProcess with non-zero exit status.
+        """
+        return subprocess.CompletedProcess(
+            args=["pytest"], returncode=1, stdout="TOTAL 392 5 99%", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_pytest_nonzero)
+    with pytest.raises(RuntimeError, match="pytest failed"):
+        compute_test_coverage(tmp_path)
+
+    # Test coverage when pytest exits 0 without a parseable TOTAL line
     def fake_pytest_bad(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        """Simulate malformed pytest output.
+        """Simulate malformed pytest output with zero exit status.
 
         Returns:
             Simulated CompletedProcess lacking a TOTAL line.
         """
         return subprocess.CompletedProcess(
-            args=["pytest"], returncode=1, stdout="no coverage table", stderr=""
+            args=["pytest"], returncode=0, stdout="no coverage table", stderr=""
         )
 
     monkeypatch.setattr(subprocess, "run", fake_pytest_bad)
