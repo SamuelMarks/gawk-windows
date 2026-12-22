@@ -9,11 +9,24 @@ the corresponding shields.io badges in ``README.md``.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+
+GIT_HOOK_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_PREFIX",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    }
+)
 
 DOC_BADGE_ALT = "Doc Coverage"
 TEST_BADGE_ALT = "Test Coverage"
@@ -23,6 +36,18 @@ TEST_BADGE_LABEL = "test%20coverage"
 
 DOC_RESULT_RE = re.compile(r"actual:\s*([\d.]+)%", re.IGNORECASE)
 COV_TOTAL_RE = re.compile(r"^TOTAL\s+.*?\s([\d.]+)%\s*$", re.MULTILINE)
+
+
+def clean_git_env() -> dict[str, str]:
+    """Return a copy of ``os.environ`` without inherited Git hook variables.
+
+    Returns:
+        Environment dictionary safe for running Git in external or temporary repos.
+    """
+    env = dict(os.environ)
+    for var in GIT_HOOK_ENV_VARS:
+        env.pop(var, None)
+    return env
 
 
 def get_shield_color(percentage: float) -> str:
@@ -91,6 +116,7 @@ def compute_doc_coverage(repo_root: Path) -> float:
         RuntimeError: If ``interrogate`` fails or its output cannot be parsed.
     """
     nl = chr(10)
+    env = clean_git_env()
     result = subprocess.run(
         [
             sys.executable,
@@ -102,6 +128,7 @@ def compute_doc_coverage(repo_root: Path) -> float:
             "tests",
         ],
         cwd=repo_root,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -131,11 +158,13 @@ def compute_test_coverage(repo_root: Path) -> float:
         RuntimeError: If coverage calculation fails or output cannot be parsed.
     """
     nl = chr(10)
+    env = clean_git_env()
     cov_file = repo_root / ".coverage"
     if cov_file.is_file():
         report_res = subprocess.run(
             [sys.executable, "-m", "coverage", "report"],
             cwd=repo_root,
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -156,6 +185,7 @@ def compute_test_coverage(repo_root: Path) -> float:
             "--cov-report=term",
         ],
         cwd=repo_root,
+        env=env,
         capture_output=True,
         text=True,
         check=False,

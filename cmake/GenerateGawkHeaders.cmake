@@ -36,6 +36,27 @@ string(ASCII 10 _GAWK_NL)
 string(ASCII 9 _GAWK_TAB)
 
 # -----------------------------------------------------------------------------
+# gawk_scrub_git_env()
+#
+# Unsets inherited Git hook environment variables (such as GIT_INDEX_FILE and
+# GIT_DIR exported by `git commit`) so Git subprocesses operate strictly on
+# their target repository path.
+# -----------------------------------------------------------------------------
+function(gawk_scrub_git_env)
+    foreach(_git_env_var IN ITEMS
+        GIT_DIR
+        GIT_WORK_TREE
+        GIT_INDEX_FILE
+        GIT_PREFIX
+        GIT_COMMON_DIR
+        GIT_OBJECT_DIRECTORY
+        GIT_ALTERNATE_OBJECT_DIRECTORIES
+    )
+        unset(ENV{${_git_env_var}})
+    endforeach()
+endfunction()
+
+# -----------------------------------------------------------------------------
 # gawk_ensure_source(
 #   DEST_DIR <dir>
 #   [COMMIT <sha>]
@@ -45,6 +66,7 @@ string(ASCII 9 _GAWK_TAB)
 # )
 # -----------------------------------------------------------------------------
 function(gawk_ensure_source)
+    gawk_scrub_git_env()
     set(_options "")
     set(_one_value_args DEST_DIR COMMIT RETRIES_PER_URL RETRY_DELAY_SEC)
     set(_multi_value_args REPO_URLS)
@@ -234,6 +256,9 @@ function(gawk_build_config_h)
     set(_cfg_common [=[#define _GNU_SOURCE 1
 #define _CRT_SECURE_NO_WARNINGS 1
 #define _CRT_NONSTDC_NO_DEPRECATE 1
+#ifndef _CRT_DECLARE_NONSTDC_NAMES
+#define _CRT_DECLARE_NONSTDC_NAMES 1
+#endif
 #define _WINSOCK_DEPRECATED_NO_WARNINGS 1
 
 #define STDC_HEADERS 1
@@ -359,7 +384,7 @@ size_t rpl_strftime(char *, size_t, const char *, const struct tm *);
 #define __restrict__
 #define restrict
 #define inline __inline
-#ifndef __attribute__
+#if !defined(__attribute__) && !defined(__clang__) && !defined(__GNUC__)
 #define __attribute__(x)
 #endif
 #define _Noreturn
@@ -495,7 +520,7 @@ typedef unsigned int fd_set;
 #define __restrict__ __restrict
 #define restrict __restrict
 #define inline __inline
-#ifndef __attribute__
+#if !defined(__attribute__) && !defined(__clang__) && !defined(__GNUC__)
 #define __attribute__(x)
 #endif
 #define _Noreturn __declspec(noreturn)
@@ -506,7 +531,9 @@ typedef SSIZE_T ssize_t;
 #endif
 #ifndef _MODE_T_DEFINED
 #define _MODE_T_DEFINED
-typedef unsigned short mode_t;
+#define _MODE_T_DEFINED_
+#define _MODE_T_
+typedef unsigned int mode_t;
 #endif
 #ifndef _PID_T_DEFINED
 #define _PID_T_DEFINED
@@ -632,6 +659,7 @@ endfunction()
 # gawk_check_upstream_immutability(<gawk_source_dir>)
 # -----------------------------------------------------------------------------
 function(gawk_check_upstream_immutability GAWK_SOURCE_DIR)
+    gawk_scrub_git_env()
     get_filename_component(_resolved "${GAWK_SOURCE_DIR}" ABSOLUTE)
     if(NOT EXISTS "${_resolved}/.git")
         return()

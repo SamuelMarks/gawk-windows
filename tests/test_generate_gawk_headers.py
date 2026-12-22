@@ -4,23 +4,32 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
+
+from scripts.update_coverage_shields import clean_git_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CMAKE_SCRIPT = REPO_ROOT / "cmake" / "GenerateGawkHeaders.cmake"
 
 
-def run_cmake_generator(*args: str) -> subprocess.CompletedProcess[str]:
+def run_cmake_generator(
+    *args: str,
+    env: Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     """Execute ``cmake/GenerateGawkHeaders.cmake`` in CMake script mode.
 
     Args:
         *args: Additional ``-DVAR=VALUE`` arguments passed before ``-P``.
+        env: Optional environment mapping (defaults to ``clean_git_env()``).
 
     Returns:
         CompletedProcess containing stdout, stderr, and return code.
     """
+    proc_env = clean_git_env() if env is None else dict(env)
     return subprocess.run(
         ["cmake", *args, "-P", str(CMAKE_SCRIPT)],
+        env=proc_env,
         capture_output=True,
         text=True,
         check=False,
@@ -83,9 +92,13 @@ def test_cmake_generate_windows_and_dos(tmp_path: Path) -> None:
     assert res_win.returncode == 0, res_win.stderr
     win_cfg = (out_win / "config.h").read_text(encoding="utf-8")
     assert '#define PACKAGE_STRING "GNU Awk 5.4.60"' in win_cfg
+    assert "#define _CRT_DECLARE_NONSTDC_NAMES 1" in win_cfg
     assert "#define DYNAMIC 1" in win_cfg
     assert "#define __MINGW32__ 1" in win_cfg
     assert "#define _UCRT 1" in win_cfg
+    assert "typedef unsigned int mode_t;" in win_cfg
+    assert "typedef unsigned short mode_t;" not in win_cfg
+    assert "#if !defined(__attribute__) && !defined(__clang__) && !defined(__GNUC__)" in win_cfg
     assert [p.name for p in out_win.rglob("*")] == ["config.h"]
 
     # 2. 32-bit DOS generation
@@ -292,6 +305,7 @@ def run_watcom_lowering(
             f"-DLOWER_SOURCE_ROOT={gawk_root.as_posix()}",
             f"-DLOWER_MINRX_SRC={minrx_src.as_posix()}",
         ],
+        env=clean_git_env(),
         capture_output=True,
         text=True,
         check=False,
@@ -354,12 +368,29 @@ def test_upstream_immutability_check(tmp_path: Path) -> None:
 
     git_dir = tmp_path / "git_gawk"
     git_dir.mkdir()
-    subprocess.run(["git", "init", str(git_dir)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "init", str(git_dir)],
+        env=clean_git_env(),
+        check=True,
+        capture_output=True,
+    )
     res_clean = run_cmake_generator(
         f"-DGAWK_DIR={git_dir}",
         "-DCHECK_UPSTREAM_IMMUTABILITY=ON",
     )
     assert res_clean.returncode == 0, res_clean.stderr
+
+    poisoned_env = clean_git_env()
+    poisoned_env["GIT_INDEX_FILE"] = str(tmp_path / "foreign_git_index")
+    poisoned_env["GIT_DIR"] = str(tmp_path / "foreign_git_dir")
+    poisoned_env["GIT_WORK_TREE"] = str(tmp_path)
+    poisoned_env["GIT_PREFIX"] = "sub/"
+    res_hook_env = run_cmake_generator(
+        f"-DGAWK_DIR={git_dir}",
+        "-DCHECK_UPSTREAM_IMMUTABILITY=ON",
+        env=poisoned_env,
+    )
+    assert res_hook_env.returncode == 0, res_hook_env.stderr
 
     (git_dir / "dirty.c").write_text("int dirty = 1;\n", encoding="utf-8")
     res_dirty = run_cmake_generator(

@@ -12,9 +12,11 @@ import pytest
 from scripts.update_coverage_shields import (
     DOC_BADGE_ALT,
     DOC_BADGE_LABEL,
+    GIT_HOOK_ENV_VARS,
     TEST_BADGE_ALT,
     TEST_BADGE_LABEL,
     build_shield_markdown,
+    clean_git_env,
     compute_doc_coverage,
     compute_test_coverage,
     format_percentage,
@@ -23,6 +25,22 @@ from scripts.update_coverage_shields import (
     parse_args,
     update_or_insert_shield,
 )
+
+
+def test_clean_git_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify ``clean_git_env`` strips inherited Git hook variables while preserving others.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setenv("GAWK_KEEP_ENV_VAR", "preserved")
+    for var in GIT_HOOK_ENV_VARS:
+        monkeypatch.setenv(var, f"/tmp/fake_{var.lower()}")
+
+    scrubbed = clean_git_env()
+    assert scrubbed["GAWK_KEEP_ENV_VAR"] == "preserved"
+    for var in GIT_HOOK_ENV_VARS:
+        assert var not in scrubbed
 
 
 def test_get_shield_color_and_format_percentage() -> None:
